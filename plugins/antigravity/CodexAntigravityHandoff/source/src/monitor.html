@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>任务监视器 · Handoff</title>
+<link rel="stylesheet" href="/style.css"><script type="module" src="/ui.js"></script>
+</head>
+<body>
+<header><strong><b>↗</b> Handoff</strong><span>任务监视器</span><small id="network">连接本机…</small></header>
+<div class="layout">
+<aside>
+<div class="label">最近任务 <span id="count"></span></div>
+<input id="search" type="search" placeholder="按项目、标题或任务编号搜索" aria-label="搜索任务">
+<nav id="tasks"></nav>
+</aside>
+<main>
+<div id="empty">等待反重力派发第一个任务</div>
+<article hidden>
+<div class="row"><span id="badge"></span><span id="ident"></span><span id="duration"></span></div>
+<h1 id="title"></h1><div id="cwd"></div>
+<div id="facts"></div>
+<div class="row actions"><span id="activity"></span><button id="pause">暂停</button><button id="stop">停止</button></div>
+<div role="status" id="notice"></div>
+<div id="tabs"><button data-tab="items" class="selected">执行记录</button><button data-tab="history">对话与返工</button><button data-tab="diff">文件差异</button></div>
+<section id="detail"></section>
+<footer hidden><textarea rows="2" id="prompt" maxlength="8000" placeholder="向正在执行的 Codex 补充指令" aria-label="补充指令"></textarea><button id="steer">发送指令</button></footer>
+</article>
+</main></div></body></html>

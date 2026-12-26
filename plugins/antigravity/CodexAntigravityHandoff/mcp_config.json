@@ -1,0 +1,60 @@
+{
+  "mcpServers": {
+    "bridge": {
+      "command": "D:\\study\\Tool\\Node\\node.exe",
+      "args": [
+        "--disable-warning=ExperimentalWarning",
+        "D:\\study\\agent\\plugins\\antigravity\\CodexAntigravityHandoff\\source\\bin\\handoff.js",
+        "mcp",
+        "--as",
+        "antigravity"
+      ],
+      "tools": {
+        "ask_codex": {
+          "eager": true
+        },
+        "task_wait": {
+          "eager": true
+        },
+        "task_followup": {
+          "eager": true
+        },
+        "task_apply": {
+          "eager": true
+        },
+        "codex_projects": {
+          "eager": true
+        },
+        "codex_threads": {
+          "eager": true
+        },
+        "codex_read": {
+          "eager": true
+        },
+        "codex_create": {
+          "eager": true
+        },
+        "codex_send": {
+          "eager": true
+        },
+        "codex_models": {
+          "eager": true
+        },
+        "codex_steer": {
+          "eager": true
+        },
+        "codex_stop": {
+          "eager": true
+        },
+        "codex_monitor": {
+          "eager": true
+        }
+      },
+      "env": {
+        "HANDOFF_HOME": "D:\\study\\agent\\plugins\\antigravity\\CodexAntigravityHandoff\\data",
+        "DUET_GIT_BIN": "D:\\study\\Tool\\Git\\cmd\\git.exe",
+        "DUET_REVIEW_EDITS": "0"
+      }
+    }
+  }
+}

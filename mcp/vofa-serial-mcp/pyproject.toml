@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "vofa-serial-mcp"
+version = "0.1.0"
+description = "Serial-to-TCP bridge daemon and MCP server for simultaneous VOFA+ and AI agent access."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pyserial>=3.5",
+    "mcp>=2.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+vofa-serial-mcp = "vofa_serial_mcp.mcp_server:main"
+vofa-serial-bridge = "vofa_serial_mcp.bridge_daemon:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vofa_serial_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

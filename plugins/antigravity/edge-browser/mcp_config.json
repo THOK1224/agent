@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "edge-browser-devtools": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/node_modules/chrome-devtools-mcp/out/Default/gen/src/bin/chrome-devtools-mcp.js",
+        "--browserUrl=http://127.0.0.1:9222"
+      ]
+    }
+  }
+}

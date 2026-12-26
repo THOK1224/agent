@@ -1,0 +1,10 @@
+{
+  "name": "edge-browser-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local Microsoft Edge CDP MCP plugin with Gemini Web workflow and folder bundler.",
+  "dependencies": {
+    "chrome-devtools-mcp": "^1.17.0"
+  }
+}

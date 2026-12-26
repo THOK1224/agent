@@ -1,0 +1,6 @@
+{
+  "name": "duet",
+  "displayName": "Codex Antigravity Handoff",
+  "version": "0.1.0",
+  "description": "Hand tasks between Codex and Antigravity. Review isolated changes, follow progress, and resume the same conversation for revisions."
+}

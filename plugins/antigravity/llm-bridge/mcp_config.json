@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "llm-bridge": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/server.mjs"
+      ],
+      "tools": {
+        "open_llm_panel": {
+          "eager": true
+        },
+        "chat_with_model": {
+          "eager": true
+        },
+        "list_configured_models": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

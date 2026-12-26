@@ -1,0 +1,11 @@
+{
+  "name": "edge-browser",
+  "displayName": "Edge Browser & Gemini Web",
+  "version": "0.1.0",
+  "description": "Control local Microsoft Edge via chrome-devtools-mcp and collaborate with Gemini Web including filtered folder bundling and file upload.",
+  "suggestedPrompts": [
+    "启动或连接本地 Edge 并打开网页端 Gemini",
+    "把当前项目目录筛选打包后发给网页端 Gemini 评审",
+    "读取当前 Edge 中网页端 Gemini 的最新回复并整理结论"
+  ]
+}

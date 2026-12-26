@@ -1,0 +1,19 @@
+{
+  "name": "llm-bridge",
+  "displayName": "LLM Bridge",
+  "version": "1.1.0",
+  "description": "Interactive MCP App & bridge to call third-party OpenAI-compatible and Gemini 4 models (ds41f1017, ds4pro, gemini-4-*) with configurable thinking depth without conflicting with Antigravity subscription.",
+  "logo": "assets/logo.svg",
+  "keywords": [
+    "llm",
+    "mcp",
+    "mcp-app",
+    "deepseek",
+    "gemini",
+    "openai"
+  ],
+  "suggestedPrompts": [
+    "Open LLM Bridge panel to pick a model and thinking depth",
+    "/llm Explain this code using my selected external model"
+  ]
+}
