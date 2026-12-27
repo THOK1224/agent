@@ -1,0 +1,15 @@
+{
+  "name": "codex-meter",
+  "version": "1.0.0",
+  "description": "读取当前会话的上下文、5 小时和每周额度，附带 Windows 桌面端白底组件。插件注册本身不会加载桌面组件。",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Codex 余量",
+    "shortDescription": "本地会话用量与额度检查",
+    "longDescription": "读取本机用量记录，检查当前会话的上下文余量和两档额度。附带的输入框组件需要在客户端启动时加载。普通启动时只提供用量检查。",
+    "category": "Developer Tools",
+    "capabilities": ["Instructions"],
+    "defaultPrompt": ["检查当前会话的剩余上下文和两档账号额度。"],
+    "brandColor": "#087C68"
+  }
+}

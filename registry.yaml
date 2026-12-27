@@ -104,6 +104,13 @@ plugins:
     targets:
       - codex
 
+  - name: codex-meter
+    origin: codex
+    path: D:\study\agent\plugins\codex\plugins\codex-meter
+    codex_category: Developer Tools
+    targets:
+      - codex
+
   # dsh Cordis 插件
   - name: dsh-agent-teams
     origin: dsh
