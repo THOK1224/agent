@@ -10,6 +10,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ensure_dir, load_yaml_file } from './fs_utils.mjs';
 import {
+  ALL_HARNESSES,
+  ALL_SCOPES,
   archive_legacy_antigravity_plugins,
   check_all_status,
   clean_managed,
@@ -36,12 +38,39 @@ function _save_state(state) {
 }
 
 function _print_usage() {
-  console.log('用法: agent-mgr <command>');
+  console.log('用法: agent-mgr <command> [--only rules,skills,plugins,mcp] [--harness antigravity,codex,dsh]');
   console.log('命令:');
   console.log('  sync                按 registry.yaml 幂等同步到 Antigravity / Codex / dsh');
   console.log('  status              检查三套 harness 当前注册状态与漂移');
   console.log('  clean               清理本工具托管的链接与配置块（不删非托管项）');
   console.log('  archive-legacy-agy  将 Antigravity 旧插件目录安全归档至备份（重启前执行）');
+}
+
+function _parse_csv_option(argv, flag, allowed) {
+  let raw = null;
+  const prefix = `${flag}=`;
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === flag && argv[i + 1]) {
+      raw = argv[i + 1];
+      break;
+    }
+    if (argv[i].startsWith(prefix)) {
+      raw = argv[i].slice(prefix.length);
+      break;
+    }
+  }
+  if (!raw) return new Set(allowed);
+  const valid = new Set(allowed);
+  const items = raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const item of items) {
+    if (!valid.has(item)) {
+      throw new Error(`无效的 ${flag} 参数: ${item}（可选: ${allowed.join(', ')}）`);
+    }
+  }
+  return new Set(items);
 }
 
 function _cmd_sync(registry, ctx) {
@@ -54,6 +83,7 @@ function _cmd_sync(registry, ctx) {
   const all_warnings = [];
 
   for (const [name, fn] of runners) {
+    if (ctx.harnesses && !ctx.harnesses.has(name)) continue;
     console.log(`\n[${name}]`);
     const { actions, warnings } = fn(registry, state, ctx);
     for (const line of actions) console.log(`  - ${line}`);
@@ -63,13 +93,13 @@ function _cmd_sync(registry, ctx) {
   _save_state(state);
   if (all_warnings.length > 0) {
     console.log('\n[注意]');
-    for (const w of all_warnings) console.log(`  ! ${w}`);
+    for (const w of new Set(all_warnings)) console.log(`  ! ${w}`);
   }
   console.log('\n同步完成。');
 }
 
-function _cmd_status(registry) {
-  const report = check_all_status(registry);
+function _cmd_status(registry, ctx) {
+  const report = check_all_status(registry, ctx);
   let has_issue = false;
   for (const item of report) {
     console.log(`\n[${item.harness}] ${item.ok ? 'OK' : 'WARN/DIFF'}`);
@@ -108,15 +138,25 @@ function main() {
     return;
   }
 
+  if (!fs.existsSync(REGISTRY_PATH)) {
+    console.error(`缺少本机配置文件: ${REGISTRY_PATH}`);
+    console.error('请先复制 registry.example.yaml 为 registry.yaml 并填写本机路径。');
+    process.exitCode = 1;
+    return;
+  }
+
   const registry = load_yaml_file(REGISTRY_PATH);
-  const ctx = { backup_root: BACKUP_ROOT, archive_root: ARCHIVE_ROOT };
+  const args = process.argv.slice(3);
+  const scopes = _parse_csv_option(args, '--only', ALL_SCOPES);
+  const harnesses = _parse_csv_option(args, '--harness', ALL_HARNESSES);
+  const ctx = { backup_root: BACKUP_ROOT, archive_root: ARCHIVE_ROOT, scopes, harnesses };
 
   switch (cmd) {
     case 'sync':
       _cmd_sync(registry, ctx);
       break;
     case 'status':
-      _cmd_status(registry);
+      _cmd_status(registry, ctx);
       break;
     case 'clean':
       _cmd_clean(registry, ctx);

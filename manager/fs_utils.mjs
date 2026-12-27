@@ -173,18 +173,67 @@ export function ensure_junction(link_path, target_dir, archive_root, archive_rel
 }
 
 /**
- * @brief  按 SHA-256 校验同步单个文件（内容一致时跳过）
+ * @brief  按 SHA-256 校验同步单个文件（内容一致时跳过，自动解除只读属性）
  */
 export function sync_file_copy(src_file, dst_file, backup_root, label) {
   ensure_dir(path.dirname(dst_file));
   if (fs.existsSync(dst_file) && file_sha256(src_file) === file_sha256(dst_file)) {
-    return { changed: false };
+    return { changed: false, mode: 'copy' };
   }
   if (fs.existsSync(dst_file)) {
     backup_file(dst_file, backup_root, label);
+    try {
+      fs.chmodSync(dst_file, 0o666);
+    } catch {
+      // 忽略权限调整失败
+    }
   }
   fs.copyFileSync(src_file, dst_file);
-  return { changed: true };
+  return { changed: true, mode: 'copy' };
+}
+
+/**
+ * @brief  优先以文件符号链接同步单个文件；无提权/未开开发者模式时降级为安全拷贝
+ */
+export function sync_file_link_or_copy(src_file, dst_file, backup_root, label) {
+  ensure_dir(path.dirname(dst_file));
+  const resolved_src = path.resolve(src_file);
+
+  if (is_reparse_point(dst_file)) {
+    const cur = read_link_resolved(dst_file);
+    if (paths_equal(cur, resolved_src)) {
+      return { changed: false, mode: 'symlink' };
+    }
+  }
+
+  // 先用同目录临时符号链接探测权限，避免删掉目标文件后建链失败
+  const probe_path = `${dst_file}.agent_mgr_link_probe`;
+  if (fs.existsSync(probe_path) || is_reparse_point(probe_path)) {
+    fs.unlinkSync(probe_path);
+  }
+  try {
+    fs.symlinkSync(resolved_src, probe_path, 'file');
+  } catch (err) {
+    if (err.code === 'EPERM' || err.code === 'EACCES') {
+      const copy_res = sync_file_copy(src_file, dst_file, backup_root, label);
+      return { ...copy_res, symlink_error: err.code };
+    }
+    throw err;
+  }
+
+  if (is_reparse_point(dst_file)) {
+    fs.unlinkSync(dst_file);
+  } else if (fs.existsSync(dst_file)) {
+    backup_file(dst_file, backup_root, label);
+    try {
+      fs.chmodSync(dst_file, 0o666);
+    } catch {
+      // 忽略权限调整失败
+    }
+    fs.unlinkSync(dst_file);
+  }
+  fs.renameSync(probe_path, dst_file);
+  return { changed: true, mode: 'symlink' };
 }
 
 /* ============================================================================

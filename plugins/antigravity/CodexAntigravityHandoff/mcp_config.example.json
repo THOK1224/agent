@@ -1,10 +1,10 @@
 {
   "mcpServers": {
     "bridge": {
-      "command": "D:\\study\\Tool\\Node\\node.exe",
+      "command": "<NODE_EXE>",
       "args": [
         "--disable-warning=ExperimentalWarning",
-        "D:\\study\\agent\\plugins\\antigravity\\CodexAntigravityHandoff\\source\\bin\\handoff.js",
+        "<AGENT_ROOT>\\plugins\\antigravity\\CodexAntigravityHandoff\\source\\bin\\handoff.js",
         "mcp",
         "--as",
         "antigravity"
@@ -51,8 +51,8 @@
         }
       },
       "env": {
-        "HANDOFF_HOME": "D:\\study\\agent\\plugins\\antigravity\\CodexAntigravityHandoff\\data",
-        "DUET_GIT_BIN": "D:\\study\\Tool\\Git\\cmd\\git.exe",
+        "HANDOFF_HOME": "<AGENT_ROOT>\\plugins\\antigravity\\CodexAntigravityHandoff\\data",
+        "DUET_GIT_BIN": "<GIT_EXE>",
         "DUET_REVIEW_EDITS": "0"
       }
     }

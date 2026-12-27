@@ -1,4 +1,7 @@
 # 本地客户端安装目录
+/Antigravity/
+/codex/
+/DSH/
 /dsh/
 /GitHub Copilot/
 
@@ -8,6 +11,16 @@
 **/__pycache__/
 **/.pytest_cache/
 *.pyc
+mcp/BlenderMCP/Include/
+mcp/BlenderMCP/Lib/
+mcp/BlenderMCP/Scripts/
+mcp/BlenderMCP/pyvenv.cfg
+mcp/BlenderMCP/config.pre-migration.toml
+
+# 本机路径与特化配置（各机自行基于 *.example.* 生成）
+/registry.yaml
+manager/.local.cmd
+plugins/antigravity/CodexAntigravityHandoff/mcp_config.json
 
 # 敏感凭证、密钥与环境变量
 plugins/antigravity/llm-bridge/providers.json

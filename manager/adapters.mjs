@@ -19,7 +19,7 @@ import {
   paths_equal,
   read_link_resolved,
   read_text_or_empty,
-  sync_file_copy,
+  sync_file_link_or_copy,
   to_posix_path,
   upsert_managed_block,
   write_dsh_yaml_validated,
@@ -32,6 +32,31 @@ import {
  * 【第 1 层】公共清单解析工具区
  *
  * ==========================================================================*/
+
+export const ALL_SCOPES = ['rules', 'skills', 'plugins', 'mcp'];
+export const ALL_HARNESSES = ['antigravity', 'codex', 'dsh'];
+
+function _resolve_scopes(ctx) {
+  if (ctx?.scopes instanceof Set && ctx.scopes.size > 0) return ctx.scopes;
+  return new Set(ALL_SCOPES);
+}
+
+function _resolve_harnesses(ctx) {
+  if (ctx?.harnesses instanceof Set && ctx.harnesses.size > 0) return ctx.harnesses;
+  return new Set(ALL_HARNESSES);
+}
+
+function _format_rules_action(res, warnings) {
+  if (res.mode === 'symlink') {
+    return `rules: AGENTS.md (${res.changed ? '已创建符号链接' : '符号链接已是最新'})`;
+  }
+  if (res.symlink_error) {
+    warnings.push(
+      'Windows 当前未开启开发者模式且非管理员，AGENTS.md 暂降级为拷贝同步；开启开发者模式或以管理员运行一次即可切换为跨盘符号链接'
+    );
+  }
+  return `rules: AGENTS.md (${res.changed ? '已更新拷贝' : '拷贝已是最新'})`;
+}
 
 function _has_target(targets, harness_name) {
   return Array.isArray(targets) && targets.includes(harness_name);
@@ -188,139 +213,152 @@ function _build_dsh_managed_yaml(mcp_map) {
  */
 export function sync_antigravity(registry, state, ctx) {
   const cfg = registry.harnesses.antigravity;
+  const scopes = _resolve_scopes(ctx);
   const actions = [];
   const warnings = [];
   const next_state = {
-    mcp_servers: [],
-    plugins: [],
-    skill_groups: [],
+    mcp_servers: [...(state.antigravity?.mcp_servers || [])],
+    plugins: [...(state.antigravity?.plugins || [])],
+    skill_groups: [...(state.antigravity?.skill_groups || [])],
   };
 
   // 1. Rules
-  if (_has_target(registry.rules?.targets, 'antigravity')) {
-    const res = sync_file_copy(
+  if (scopes.has('rules') && _has_target(registry.rules?.targets, 'antigravity')) {
+    const res = sync_file_link_or_copy(
       registry.rules.source,
       cfg.agents_md,
       ctx.backup_root,
       'antigravity_AGENTS.md'
     );
-    actions.push(`rules: AGENTS.md (${res.changed ? '已更新' : '已是最新'})`);
+    actions.push(_format_rules_action(res, warnings));
   }
 
   // 2. Skills (原生 skills.json + 归档阻挡生效的旧拷贝)
-  const agy_skills = resolve_skills_for_harness(registry, 'antigravity');
-  const skill_entries = [];
-  for (const group of registry.skills?.groups || []) {
-    if (!_has_target(group.targets, 'antigravity')) continue;
-    const entry = { path: to_posix_path(group.path) };
-    if (group.include_only?.length) entry.include_only = group.include_only;
-    if (group.exclude?.length) entry.exclude = group.exclude;
-    skill_entries.push(entry);
-    next_state.skill_groups.push(group.name);
-  }
-  const skills_changed = write_json_validated(
-    cfg.skills_json,
-    { entries: skill_entries },
-    ctx.backup_root,
-    'antigravity_skills.json'
-  );
-  let archived_skills = 0;
-  for (const skill of agy_skills) {
-    const legacy_path = path.join(cfg.legacy_skills_dir, skill.name);
-    if (fs.existsSync(legacy_path) || is_reparse_point(legacy_path)) {
-      archive_existing_entry(
-        legacy_path,
-        ctx.archive_root,
-        path.join('antigravity', 'skills', skill.name)
-      );
-      archived_skills += 1;
+  if (scopes.has('skills')) {
+    next_state.skill_groups = [];
+    const agy_skills = resolve_skills_for_harness(registry, 'antigravity');
+    const skill_entries = [];
+    for (const group of registry.skills?.groups || []) {
+      if (!_has_target(group.targets, 'antigravity')) continue;
+      const entry = { path: to_posix_path(group.path) };
+      if (group.include_only?.length) entry.include_only = group.include_only;
+      if (group.exclude?.length) entry.exclude = group.exclude;
+      skill_entries.push(entry);
+      next_state.skill_groups.push(group.name);
     }
+    const skills_changed = write_json_validated(
+      cfg.skills_json,
+      { entries: skill_entries },
+      ctx.backup_root,
+      'antigravity_skills.json'
+    );
+    let archived_skills = 0;
+    for (const skill of agy_skills) {
+      const legacy_path = path.join(cfg.legacy_skills_dir, skill.name);
+      if (fs.existsSync(legacy_path) || is_reparse_point(legacy_path)) {
+        archive_existing_entry(
+          legacy_path,
+          ctx.archive_root,
+          path.join('antigravity', 'skills', skill.name)
+        );
+        archived_skills += 1;
+      }
+    }
+    actions.push(
+      `skills: skills.json (${skills_changed ? '已更新' : '已是最新'}, ${agy_skills.length} 个技能` +
+        (archived_skills ? `, 已归档旧拷贝 ${archived_skills} 个` : '') +
+        ')'
+    );
   }
-  actions.push(
-    `skills: skills.json (${skills_changed ? '已更新' : '已是最新'}, ${agy_skills.length} 个技能` +
-      (archived_skills ? `, 已归档旧拷贝 ${archived_skills} 个` : '') +
-      ')'
-  );
 
   // 3. Plugins (原生 plugins.json；自动归档已拆分的 ponytail，保留运行中插件等待用户安全归档)
-  const agy_plugins = _resolve_plugins_for_harness(registry, 'antigravity');
-  const grouped_dirs = new Map();
-  for (const plugin of agy_plugins) {
-    const parent_dir = to_posix_path(path.dirname(plugin.path));
-    if (!grouped_dirs.has(parent_dir)) grouped_dirs.set(parent_dir, []);
-    grouped_dirs.get(parent_dir).push(path.basename(plugin.path));
-    next_state.plugins.push(plugin.name);
-  }
-  const plugin_entries = [...grouped_dirs.entries()].map(([dir_path, names]) => ({
-    path: dir_path,
-    include_only: names,
-  }));
-  const plugins_changed = write_json_validated(
-    cfg.plugins_json,
-    { entries: plugin_entries },
-    ctx.backup_root,
-    'antigravity_plugins.json'
-  );
-
-  // 拆到 skills/ponytail 的旧插件目录直接安全归档
-  const legacy_ponytail = path.join(cfg.legacy_plugins_dir, 'ponytail');
-  if (fs.existsSync(legacy_ponytail) || is_reparse_point(legacy_ponytail)) {
-    archive_existing_entry(
-      legacy_ponytail,
-      ctx.archive_root,
-      path.join('antigravity', 'plugins', 'ponytail')
-    );
-    actions.push('plugins: 已将旧 ponytail 插件目录归档至备份');
-  }
-
-  // 检查仍在旧位置存在的 4 个运行中插件，避免当前会话中断
-  const remaining_legacy = [];
-  for (const plugin of agy_plugins) {
-    const legacy_dir = path.join(cfg.legacy_plugins_dir, path.basename(plugin.path));
-    if (fs.existsSync(legacy_dir) || is_reparse_point(legacy_dir)) {
-      remaining_legacy.push(path.basename(plugin.path));
+  if (scopes.has('plugins')) {
+    next_state.plugins = [];
+    const agy_plugins = _resolve_plugins_for_harness(registry, 'antigravity');
+    const grouped_dirs = new Map();
+    for (const plugin of agy_plugins) {
+      const parent_dir = to_posix_path(path.dirname(plugin.path));
+      if (!grouped_dirs.has(parent_dir)) grouped_dirs.set(parent_dir, []);
+      grouped_dirs.get(parent_dir).push(path.basename(plugin.path));
+      next_state.plugins.push(plugin.name);
     }
-  }
-  if (remaining_legacy.length > 0) {
-    warnings.push(
-      `Antigravity 旧插件目录暂留防当前会话中断: ${remaining_legacy.join(', ')}；重启前执行 agent-mgr.cmd archive-legacy-agy 即可安全归档并完全切到新目录`
+    const plugin_entries = [...grouped_dirs.entries()].map(([dir_path, names]) => ({
+      path: dir_path,
+      include_only: names,
+    }));
+    const plugins_changed = write_json_validated(
+      cfg.plugins_json,
+      { entries: plugin_entries },
+      ctx.backup_root,
+      'antigravity_plugins.json'
     );
+
+    // 拆到 skills/ponytail 的旧插件目录直接安全归档
+    const legacy_ponytail = path.join(cfg.legacy_plugins_dir, 'ponytail');
+    if (fs.existsSync(legacy_ponytail) || is_reparse_point(legacy_ponytail)) {
+      archive_existing_entry(
+        legacy_ponytail,
+        ctx.archive_root,
+        path.join('antigravity', 'plugins', 'ponytail')
+      );
+      actions.push('plugins: 已将旧 ponytail 插件目录归档至备份');
+    }
+
+    // 检查仍在旧位置存在的运行中插件，避免当前会话中断
+    const remaining_legacy = [];
+    for (const plugin of agy_plugins) {
+      const legacy_dir = path.join(cfg.legacy_plugins_dir, path.basename(plugin.path));
+      if (fs.existsSync(legacy_dir) || is_reparse_point(legacy_dir)) {
+        remaining_legacy.push(path.basename(plugin.path));
+      }
+    }
+    if (remaining_legacy.length > 0) {
+      warnings.push(
+        `Antigravity 旧插件目录暂留防当前会话中断: ${remaining_legacy.join(', ')}；重启前执行 agent-mgr.cmd archive-legacy-agy 即可安全归档并完全切到新目录`
+      );
+    }
+    actions.push(`plugins: plugins.json (${plugins_changed ? '已更新' : '已是最新'}, ${agy_plugins.length} 个插件)`);
   }
-  actions.push(`plugins: plugins.json (${plugins_changed ? '已更新' : '已是最新'}, ${agy_plugins.length} 个插件)`);
 
   // 4. MCP (增量合并 mcp_config.json)
-  const agy_mcp = _resolve_mcp_for_harness(registry, 'antigravity');
-  const prev_mcp_names = new Set(state.antigravity?.mcp_servers || []);
-  let current_json = { mcpServers: {} };
-  if (fs.existsSync(cfg.mcp_config)) {
-    current_json = JSON.parse(fs.readFileSync(cfg.mcp_config, 'utf8'));
-    if (!current_json.mcpServers || typeof current_json.mcpServers !== 'object') {
-      current_json.mcpServers = {};
+  if (scopes.has('mcp')) {
+    const prev_mcp_names = new Set(state.antigravity?.mcp_servers || []);
+    next_state.mcp_servers = [];
+    const agy_mcp = _resolve_mcp_for_harness(registry, 'antigravity');
+    let current_json = { mcpServers: {} };
+    if (fs.existsSync(cfg.mcp_config)) {
+      const raw = fs.readFileSync(cfg.mcp_config, 'utf8').trim();
+      if (raw) {
+        current_json = JSON.parse(raw);
+      }
+      if (!current_json.mcpServers || typeof current_json.mcpServers !== 'object') {
+        current_json.mcpServers = {};
+      }
     }
-  }
-  for (const old_name of prev_mcp_names) {
-    if (!agy_mcp[old_name]) {
-      delete current_json.mcpServers[old_name];
+    for (const old_name of prev_mcp_names) {
+      if (!agy_mcp[old_name]) {
+        delete current_json.mcpServers[old_name];
+      }
     }
-  }
-  for (const [name, server_cfg] of Object.entries(agy_mcp)) {
-    if (server_cfg.transport === 'streamable-http' || server_cfg.url) {
-      current_json.mcpServers[name] = { url: server_cfg.url };
-    } else {
-      const item = { command: server_cfg.command };
-      if (server_cfg.args) item.args = server_cfg.args;
-      if (server_cfg.env) item.env = server_cfg.env;
-      current_json.mcpServers[name] = item;
+    for (const [name, server_cfg] of Object.entries(agy_mcp)) {
+      if (server_cfg.transport === 'streamable-http' || server_cfg.url) {
+        current_json.mcpServers[name] = { url: server_cfg.url };
+      } else {
+        const item = { command: server_cfg.command };
+        if (server_cfg.args) item.args = server_cfg.args;
+        if (server_cfg.env) item.env = server_cfg.env;
+        current_json.mcpServers[name] = item;
+      }
+      next_state.mcp_servers.push(name);
     }
-    next_state.mcp_servers.push(name);
+    const mcp_changed = write_json_validated(
+      cfg.mcp_config,
+      current_json,
+      ctx.backup_root,
+      'antigravity_mcp_config.json'
+    );
+    actions.push(`mcp: mcp_config.json (${mcp_changed ? '已更新' : '已是最新'}, ${next_state.mcp_servers.length} 个服务)`);
   }
-  const mcp_changed = write_json_validated(
-    cfg.mcp_config,
-    current_json,
-    ctx.backup_root,
-    'antigravity_mcp_config.json'
-  );
-  actions.push(`mcp: mcp_config.json (${mcp_changed ? '已更新' : '已是最新'}, ${next_state.mcp_servers.length} 个服务)`);
 
   state.antigravity = next_state;
   return { actions, warnings };
@@ -359,95 +397,107 @@ export function archive_legacy_antigravity_plugins(registry, ctx) {
  */
 export function sync_codex(registry, state, ctx) {
   const cfg = registry.harnesses.codex;
+  const scopes = _resolve_scopes(ctx);
   const actions = [];
   const warnings = [];
   const next_state = {
-    skills: [],
-    mcp_servers: [],
-    plugins: [],
+    skills: [...(state.codex?.skills || [])],
+    mcp_servers: [...(state.codex?.mcp_servers || [])],
+    plugins: [...(state.codex?.plugins || [])],
   };
 
   // 1. Rules
-  if (_has_target(registry.rules?.targets, 'codex')) {
-    const res = sync_file_copy(
+  if (scopes.has('rules') && _has_target(registry.rules?.targets, 'codex')) {
+    const res = sync_file_link_or_copy(
       registry.rules.source,
       cfg.agents_md,
       ctx.backup_root,
       'codex_AGENTS.md'
     );
-    actions.push(`rules: AGENTS.md (${res.changed ? '已更新' : '已是最新'})`);
+    actions.push(_format_rules_action(res, warnings));
   }
 
   // 2. Skills (Junction 链接，保留 .system 与非托管目录)
-  const codex_skills = resolve_skills_for_harness(registry, 'codex');
-  const target_skill_names = new Set(codex_skills.map((s) => s.name));
-  const prev_skills = state.codex?.skills || [];
-  for (const old_skill of prev_skills) {
-    if (!target_skill_names.has(old_skill)) {
-      const old_link = path.join(cfg.skills_dir, old_skill);
-      if (is_reparse_point(old_link)) {
-        fs.unlinkSync(old_link);
+  if (scopes.has('skills')) {
+    const prev_skills = state.codex?.skills || [];
+    next_state.skills = [];
+    const codex_skills = resolve_skills_for_harness(registry, 'codex');
+    const target_skill_names = new Set(codex_skills.map((s) => s.name));
+    for (const old_skill of prev_skills) {
+      if (!target_skill_names.has(old_skill)) {
+        const old_link = path.join(cfg.skills_dir, old_skill);
+        if (is_reparse_point(old_link)) {
+          fs.unlinkSync(old_link);
+        }
       }
     }
-  }
-  let created_links = 0;
-  let archived_dirs = 0;
-  for (const skill of codex_skills) {
-    const link_path = path.join(cfg.skills_dir, skill.name);
-    const res = ensure_junction(
-      link_path,
-      skill.path,
-      ctx.archive_root,
-      path.join('codex', 'skills', skill.name)
+    let created_links = 0;
+    let archived_dirs = 0;
+    for (const skill of codex_skills) {
+      const link_path = path.join(cfg.skills_dir, skill.name);
+      const res = ensure_junction(
+        link_path,
+        skill.path,
+        ctx.archive_root,
+        path.join('codex', 'skills', skill.name)
+      );
+      if (res.changed) created_links += 1;
+      if (res.archived) archived_dirs += 1;
+      next_state.skills.push(skill.name);
+    }
+    actions.push(
+      `skills: ${codex_skills.length} 个 Junction (变更 ${created_links}, 归档旧拷贝 ${archived_dirs})`
     );
-    if (res.changed) created_links += 1;
-    if (res.archived) archived_dirs += 1;
-    next_state.skills.push(skill.name);
   }
-  actions.push(
-    `skills: ${codex_skills.length} 个 Junction (变更 ${created_links}, 归档旧拷贝 ${archived_dirs})`
-  );
 
   // 3. 本地 marketplace.json 生成
-  const codex_plugins = _resolve_plugins_for_harness(registry, 'codex');
-  const local_codex_plugins = codex_plugins.filter((p) => p.origin === 'codex');
-  const mkt_name = cfg.local_marketplace_name || 'agent-local';
-  const mkt_json_path = path.join(cfg.local_marketplace_dir, '.agents', 'plugins', 'marketplace.json');
-  const mkt_payload = {
-    name: mkt_name,
-    interface: { displayName: 'Local Agent Plugins' },
-    plugins: local_codex_plugins.map((p) => ({
-      name: p.name,
-      source: {
-        source: 'local',
-        path: `./${path.relative(cfg.local_marketplace_dir, p.path).replace(/\\/g, '/')}`,
-      },
-      policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
-      category: p.codex_category || 'Developer Tools',
-    })),
-  };
-  write_json_validated(mkt_json_path, mkt_payload, ctx.backup_root, 'codex_marketplace.json');
-  next_state.plugins = local_codex_plugins.map((p) => p.name);
+  const codex_plugins = scopes.has('plugins') ? _resolve_plugins_for_harness(registry, 'codex') : [];
+  if (scopes.has('plugins')) {
+    const local_codex_plugins = codex_plugins.filter((p) => p.origin === 'codex');
+    const mkt_name = cfg.local_marketplace_name || 'agent-local';
+    const mkt_json_path = path.join(cfg.local_marketplace_dir, '.agents', 'plugins', 'marketplace.json');
+    const mkt_payload = {
+      name: mkt_name,
+      interface: { displayName: 'Local Agent Plugins' },
+      plugins: local_codex_plugins.map((p) => ({
+        name: p.name,
+        source: {
+          source: 'local',
+          path: `./${path.relative(cfg.local_marketplace_dir, p.path).replace(/\\/g, '/')}`,
+        },
+        policy: { installation: 'AVAILABLE', authentication: 'ON_INSTALL' },
+        category: p.codex_category || 'Developer Tools',
+      })),
+    };
+    write_json_validated(mkt_json_path, mkt_payload, ctx.backup_root, 'codex_marketplace.json');
+    next_state.plugins = local_codex_plugins.map((p) => p.name);
+  }
 
   // 4. config.toml (关闭冲突旧插件 + 托管块增量更新 + 严格解析校验)
-  const codex_mcp = _resolve_mcp_for_harness(registry, 'codex');
-  next_state.mcp_servers = Object.keys(codex_mcp);
+  if (scopes.has('plugins') || scopes.has('mcp')) {
+    const codex_mcp = scopes.has('mcp') ? _resolve_mcp_for_harness(registry, 'codex') : {};
+    if (scopes.has('mcp')) {
+      next_state.mcp_servers = Object.keys(codex_mcp);
+    }
 
-  let toml_text = read_text_or_empty(cfg.config_toml);
-  for (const dis_plugin of cfg.disable_plugins || []) {
-    toml_text = _set_toml_plugin_disabled(toml_text, dis_plugin);
+    let toml_text = read_text_or_empty(cfg.config_toml);
+    if (scopes.has('plugins')) {
+      for (const dis_plugin of cfg.disable_plugins || []) {
+        toml_text = _set_toml_plugin_disabled(toml_text, dis_plugin);
+      }
+    }
+    const managed_toml = _build_codex_managed_toml(cfg, codex_plugins, codex_mcp);
+    const final_toml = upsert_managed_block(toml_text, managed_toml);
+    const toml_changed = write_toml_validated(
+      cfg.config_toml,
+      final_toml,
+      ctx.backup_root,
+      'codex_config.toml'
+    );
+    actions.push(
+      `config.toml: ${toml_changed ? '已更新' : '已是最新'} (插件 ${next_state.plugins.length}, MCP ${next_state.mcp_servers.length})`
+    );
   }
-  const managed_toml = _build_codex_managed_toml(cfg, codex_plugins, codex_mcp);
-  const final_toml = upsert_managed_block(toml_text, managed_toml);
-  const toml_changed = write_toml_validated(
-    cfg.config_toml,
-    final_toml,
-    ctx.backup_root,
-    'codex_config.toml'
-  );
-  actions.push(
-    `config.toml: ${toml_changed ? '已更新' : '已是最新'} (插件 ${next_state.plugins.length}, MCP ${next_state.mcp_servers.length})`
-  );
 
   state.codex = next_state;
   return { actions, warnings };
@@ -464,111 +514,121 @@ export function sync_codex(registry, state, ctx) {
  */
 export function sync_dsh(registry, state, ctx) {
   const cfg = registry.harnesses.dsh;
+  const scopes = _resolve_scopes(ctx);
   const actions = [];
   const warnings = [];
   const next_state = {
-    skills: [],
-    mcp_servers: [],
-    plugins: [],
+    skills: [...(state.dsh?.skills || [])],
+    mcp_servers: [...(state.dsh?.mcp_servers || [])],
+    plugins: [...(state.dsh?.plugins || [])],
   };
 
   // 1. Rules
-  if (_has_target(registry.rules?.targets, 'dsh')) {
-    const res = sync_file_copy(
+  if (scopes.has('rules') && _has_target(registry.rules?.targets, 'dsh')) {
+    const res = sync_file_link_or_copy(
       registry.rules.source,
       cfg.agents_md,
       ctx.backup_root,
       'dsh_AGENTS.md'
     );
-    actions.push(`rules: AGENTS.md (${res.changed ? '已更新' : '已是最新'})`);
+    actions.push(_format_rules_action(res, warnings));
   }
 
   // 2. Skills (Junction 链接，保留 good-learning 及其他非托管链接)
-  const dsh_skills = resolve_skills_for_harness(registry, 'dsh');
-  const target_skill_names = new Set(dsh_skills.map((s) => s.name));
-  for (const old_skill of state.dsh?.skills || []) {
-    if (!target_skill_names.has(old_skill)) {
-      const old_link = path.join(cfg.skills_dir, old_skill);
-      if (is_reparse_point(old_link)) {
-        fs.unlinkSync(old_link);
+  if (scopes.has('skills')) {
+    const prev_skills = state.dsh?.skills || [];
+    next_state.skills = [];
+    const dsh_skills = resolve_skills_for_harness(registry, 'dsh');
+    const target_skill_names = new Set(dsh_skills.map((s) => s.name));
+    for (const old_skill of prev_skills) {
+      if (!target_skill_names.has(old_skill)) {
+        const old_link = path.join(cfg.skills_dir, old_skill);
+        if (is_reparse_point(old_link)) {
+          fs.unlinkSync(old_link);
+        }
       }
     }
-  }
-  let created_links = 0;
-  let archived_dirs = 0;
-  for (const skill of dsh_skills) {
-    const link_path = path.join(cfg.skills_dir, skill.name);
-    const res = ensure_junction(
-      link_path,
-      skill.path,
-      ctx.archive_root,
-      path.join('dsh', 'skills', skill.name)
+    let created_links = 0;
+    let archived_dirs = 0;
+    for (const skill of dsh_skills) {
+      const link_path = path.join(cfg.skills_dir, skill.name);
+      const res = ensure_junction(
+        link_path,
+        skill.path,
+        ctx.archive_root,
+        path.join('dsh', 'skills', skill.name)
+      );
+      if (res.changed) created_links += 1;
+      if (res.archived) archived_dirs += 1;
+      next_state.skills.push(skill.name);
+    }
+    actions.push(
+      `skills: ${dsh_skills.length} 个 Junction (变更 ${created_links}, 归档旧目录 ${archived_dirs})`
     );
-    if (res.changed) created_links += 1;
-    if (res.archived) archived_dirs += 1;
-    next_state.skills.push(skill.name);
   }
-  actions.push(
-    `skills: ${dsh_skills.length} 个 Junction (变更 ${created_links}, 归档旧目录 ${archived_dirs})`
-  );
 
   // 3. Plugins (更新 desktop/package.json 的 link: 依赖与 node_modules Junction)
-  const dsh_plugins = _resolve_plugins_for_harness(registry, 'dsh').filter(
-    (p) => p.origin === 'dsh'
-  );
-  const pkg_json = JSON.parse(fs.readFileSync(cfg.package_json, 'utf8'));
-  pkg_json.dependencies = pkg_json.dependencies || {};
-  pkg_json.dsh = pkg_json.dsh || {};
-  pkg_json.dsh.profile = pkg_json.dsh.profile || {};
-  pkg_json.dsh.profile.bundles = pkg_json.dsh.profile.bundles || [];
+  if (scopes.has('plugins')) {
+    next_state.plugins = [];
+    const dsh_plugins = _resolve_plugins_for_harness(registry, 'dsh').filter(
+      (p) => p.origin === 'dsh'
+    );
+    const pkg_json = JSON.parse(fs.readFileSync(cfg.package_json, 'utf8'));
+    pkg_json.dependencies = pkg_json.dependencies || {};
+    pkg_json.dsh = pkg_json.dsh || {};
+    pkg_json.dsh.profile = pkg_json.dsh.profile || {};
+    pkg_json.dsh.profile.bundles = pkg_json.dsh.profile.bundles || [];
 
-  const nm_root = path.join(cfg.profile_dir, 'node_modules');
-  let linked_plugins = 0;
-  for (const plugin of dsh_plugins) {
-    const pkg_name = plugin.package_name || plugin.name;
-    pkg_json.dependencies[pkg_name] = `link:${to_posix_path(plugin.path)}`;
+    const nm_root = path.join(cfg.profile_dir, 'node_modules');
+    let linked_plugins = 0;
+    for (const plugin of dsh_plugins) {
+      const pkg_name = plugin.package_name || plugin.name;
+      pkg_json.dependencies[pkg_name] = `link:${to_posix_path(plugin.path)}`;
 
-    const has_bundle = pkg_json.dsh.profile.bundles.includes(pkg_name);
-    if (plugin.dsh_bundle === true && !has_bundle) {
-      pkg_json.dsh.profile.bundles.push(pkg_name);
+      const has_bundle = pkg_json.dsh.profile.bundles.includes(pkg_name);
+      if (plugin.dsh_bundle === true && !has_bundle) {
+        pkg_json.dsh.profile.bundles.push(pkg_name);
+      }
+
+      const nm_link = path.join(nm_root, ...pkg_name.split('/'));
+      const link_res = ensure_junction(
+        nm_link,
+        plugin.path,
+        ctx.archive_root,
+        path.join('dsh', 'node_modules', ...pkg_name.split('/'))
+      );
+      if (link_res.changed) linked_plugins += 1;
+      next_state.plugins.push(pkg_name);
     }
 
-    const nm_link = path.join(nm_root, ...pkg_name.split('/'));
-    const link_res = ensure_junction(
-      nm_link,
-      plugin.path,
-      ctx.archive_root,
-      path.join('dsh', 'node_modules', ...pkg_name.split('/'))
+    const pkg_changed = write_json_validated(
+      cfg.package_json,
+      pkg_json,
+      ctx.backup_root,
+      'dsh_package.json'
     );
-    if (link_res.changed) linked_plugins += 1;
-    next_state.plugins.push(pkg_name);
+    actions.push(
+      `plugins: package.json (${pkg_changed ? '已更新' : '已是最新'}, 托管 ${dsh_plugins.length} 个, 链接变更 ${linked_plugins})`
+    );
   }
 
-  const pkg_changed = write_json_validated(
-    cfg.package_json,
-    pkg_json,
-    ctx.backup_root,
-    'dsh_package.json'
-  );
-  actions.push(
-    `plugins: package.json (${pkg_changed ? '已更新' : '已是最新'}, 托管 ${dsh_plugins.length} 个, 链接变更 ${linked_plugins})`
-  );
-
   // 4. MCP (托管块增量写入 cordis.patch.yml + 支持 !!js 标签解析校验)
-  const dsh_mcp = _resolve_mcp_for_harness(registry, 'dsh');
-  next_state.mcp_servers = Object.keys(dsh_mcp);
-  const patch_text = read_text_or_empty(cfg.cordis_patch);
-  const managed_yaml = _build_dsh_managed_yaml(dsh_mcp);
-  const final_yaml = upsert_managed_block(patch_text, managed_yaml);
-  const yaml_changed = write_dsh_yaml_validated(
-    cfg.cordis_patch,
-    final_yaml,
-    ctx.backup_root,
-    'dsh_cordis.patch.yml'
-  );
-  actions.push(
-    `mcp: cordis.patch.yml (${yaml_changed ? '已更新' : '已是最新'}, ${next_state.mcp_servers.length} 个服务)`
-  );
+  if (scopes.has('mcp')) {
+    const dsh_mcp = _resolve_mcp_for_harness(registry, 'dsh');
+    next_state.mcp_servers = Object.keys(dsh_mcp);
+    const patch_text = read_text_or_empty(cfg.cordis_patch);
+    const managed_yaml = _build_dsh_managed_yaml(dsh_mcp);
+    const final_yaml = upsert_managed_block(patch_text, managed_yaml);
+    const yaml_changed = write_dsh_yaml_validated(
+      cfg.cordis_patch,
+      final_yaml,
+      ctx.backup_root,
+      'dsh_cordis.patch.yml'
+    );
+    actions.push(
+      `mcp: cordis.patch.yml (${yaml_changed ? '已更新' : '已是最新'}, ${next_state.mcp_servers.length} 个服务)`
+    );
+  }
 
   state.dsh = next_state;
   return { actions, warnings };
@@ -583,138 +643,165 @@ export function sync_dsh(registry, state, ctx) {
 /**
  * @brief  检查三套 harness 当前配置与清单是否一致
  */
-export function check_all_status(registry) {
+export function check_all_status(registry, ctx = {}) {
+  const scopes = _resolve_scopes(ctx);
+  const harnesses = _resolve_harnesses(ctx);
   const report = [];
   const rules_src_hash = fs.existsSync(registry.rules.source)
     ? file_sha256(registry.rules.source)
     : null;
 
   // --- Antigravity ---
-  {
+  if (harnesses.has('antigravity')) {
     const cfg = registry.harnesses.antigravity;
     const issues = [];
-    if (!fs.existsSync(cfg.agents_md) || file_sha256(cfg.agents_md) !== rules_src_hash) {
-      issues.push('AGENTS.md 未同步');
-    }
-    if (!fs.existsSync(cfg.skills_json)) {
-      issues.push('缺少 skills.json');
-    } else {
-      const sj = JSON.parse(fs.readFileSync(cfg.skills_json, 'utf8'));
-      const expected = (registry.skills?.groups || [])
-        .filter((g) => _has_target(g.targets, 'antigravity'))
-        .map((g) => to_posix_path(g.path));
-      const actual = (sj.entries || []).map((e) => e.path);
-      for (const p of expected) {
-        if (!actual.includes(p)) issues.push(`skills.json 缺少目录 ${p}`);
+    if (scopes.has('rules')) {
+      if (!fs.existsSync(cfg.agents_md) || file_sha256(cfg.agents_md) !== rules_src_hash) {
+        issues.push('AGENTS.md 未同步');
       }
     }
-    if (!fs.existsSync(cfg.plugins_json)) {
-      issues.push('缺少 plugins.json');
-    } else {
-      const pj = JSON.parse(fs.readFileSync(cfg.plugins_json, 'utf8'));
-      const agy_plugins = _resolve_plugins_for_harness(registry, 'antigravity');
-      const registered = new Set((pj.entries || []).flatMap((e) => e.include_only || []));
-      for (const p of agy_plugins) {
-        if (!registered.has(path.basename(p.path))) {
-          issues.push(`plugins.json 未注册 ${p.name}`);
+    if (scopes.has('skills')) {
+      if (!fs.existsSync(cfg.skills_json)) {
+        issues.push('缺少 skills.json');
+      } else {
+        const sj = JSON.parse(fs.readFileSync(cfg.skills_json, 'utf8'));
+        const expected = (registry.skills?.groups || [])
+          .filter((g) => _has_target(g.targets, 'antigravity'))
+          .map((g) => to_posix_path(g.path));
+        const actual = (sj.entries || []).map((e) => e.path);
+        for (const p of expected) {
+          if (!actual.includes(p)) issues.push(`skills.json 缺少目录 ${p}`);
         }
       }
-      const shadowed = agy_plugins
-        .map((p) => path.basename(p.path))
-        .filter((n) => fs.existsSync(path.join(cfg.legacy_plugins_dir, n)));
-      if (shadowed.length > 0) {
-        issues.push(`旧插件目录仍存在(重启前执行 archive-legacy-agy): ${shadowed.join(', ')}`);
+    }
+    if (scopes.has('plugins')) {
+      if (!fs.existsSync(cfg.plugins_json)) {
+        issues.push('缺少 plugins.json');
+      } else {
+        const pj = JSON.parse(fs.readFileSync(cfg.plugins_json, 'utf8'));
+        const agy_plugins = _resolve_plugins_for_harness(registry, 'antigravity');
+        const registered = new Set((pj.entries || []).flatMap((e) => e.include_only || []));
+        for (const p of agy_plugins) {
+          if (!registered.has(path.basename(p.path))) {
+            issues.push(`plugins.json 未注册 ${p.name}`);
+          }
+        }
+        const shadowed = agy_plugins
+          .map((p) => path.basename(p.path))
+          .filter((n) => fs.existsSync(path.join(cfg.legacy_plugins_dir, n)));
+        if (shadowed.length > 0) {
+          issues.push(`旧插件目录仍存在(重启前执行 archive-legacy-agy): ${shadowed.join(', ')}`);
+        }
       }
     }
-    const agy_mcp = _resolve_mcp_for_harness(registry, 'antigravity');
-    const mcp_json = fs.existsSync(cfg.mcp_config)
-      ? JSON.parse(fs.readFileSync(cfg.mcp_config, 'utf8'))
-      : { mcpServers: {} };
-    for (const [name, sc] of Object.entries(agy_mcp)) {
-      const got = mcp_json.mcpServers?.[name];
-      if (!got || !paths_equal(got.command, sc.command)) {
-        issues.push(`mcp_config.json 未匹配 ${name}`);
+    if (scopes.has('mcp')) {
+      const agy_mcp = _resolve_mcp_for_harness(registry, 'antigravity');
+      const raw_mcp = fs.existsSync(cfg.mcp_config) ? fs.readFileSync(cfg.mcp_config, 'utf8').trim() : '';
+      const mcp_json = raw_mcp ? JSON.parse(raw_mcp) : { mcpServers: {} };
+      for (const [name, sc] of Object.entries(agy_mcp)) {
+        const got = mcp_json.mcpServers?.[name];
+        if (!got || !paths_equal(got.command, sc.command)) {
+          issues.push(`mcp_config.json 未匹配 ${name}`);
+        }
       }
     }
     report.push({ harness: 'antigravity', ok: issues.length === 0, issues });
   }
 
   // --- Codex ---
-  {
+  if (harnesses.has('codex')) {
     const cfg = registry.harnesses.codex;
     const issues = [];
-    if (!fs.existsSync(cfg.agents_md) || file_sha256(cfg.agents_md) !== rules_src_hash) {
-      issues.push('AGENTS.md 未同步');
-    }
-    for (const skill of resolve_skills_for_harness(registry, 'codex')) {
-      const link_path = path.join(cfg.skills_dir, skill.name);
-      if (!is_reparse_point(link_path) || !paths_equal(read_link_resolved(link_path), skill.path)) {
-        issues.push(`skill 链接异常: ${skill.name}`);
+    if (scopes.has('rules')) {
+      if (!fs.existsSync(cfg.agents_md) || file_sha256(cfg.agents_md) !== rules_src_hash) {
+        issues.push('AGENTS.md 未同步');
       }
     }
-    try {
-      const parsed = parse_toml(read_text_or_empty(cfg.config_toml));
-      const mkt = cfg.local_marketplace_name || 'agent-local';
-      for (const p of _resolve_plugins_for_harness(registry, 'codex')) {
-        if (!parsed.plugins?.[`${p.name}@${mkt}`]?.enabled) {
-          issues.push(`config.toml 未启用插件 ${p.name}@${mkt}`);
+    if (scopes.has('skills')) {
+      for (const skill of resolve_skills_for_harness(registry, 'codex')) {
+        const link_path = path.join(cfg.skills_dir, skill.name);
+        if (!is_reparse_point(link_path) || !paths_equal(read_link_resolved(link_path), skill.path)) {
+          issues.push(`skill 链接异常: ${skill.name}`);
         }
       }
-      for (const dis of cfg.disable_plugins || []) {
-        if (parsed.plugins?.[dis]?.enabled === true) {
-          issues.push(`冲突旧插件未关闭: ${dis}`);
+    }
+    if (scopes.has('plugins') || scopes.has('mcp')) {
+      try {
+        const parsed = parse_toml(read_text_or_empty(cfg.config_toml));
+        if (scopes.has('plugins')) {
+          const mkt = cfg.local_marketplace_name || 'agent-local';
+          for (const p of _resolve_plugins_for_harness(registry, 'codex')) {
+            if (!parsed.plugins?.[`${p.name}@${mkt}`]?.enabled) {
+              issues.push(`config.toml 未启用插件 ${p.name}@${mkt}`);
+            }
+          }
+          for (const dis of cfg.disable_plugins || []) {
+            if (parsed.plugins?.[dis]?.enabled === true) {
+              issues.push(`冲突旧插件未关闭: ${dis}`);
+            }
+          }
         }
-      }
-      for (const [name, sc] of Object.entries(_resolve_mcp_for_harness(registry, 'codex'))) {
-        const got = parsed.mcp_servers?.[name];
-        if (!got || !paths_equal(got.command, sc.command)) {
-          issues.push(`config.toml 未匹配 MCP ${name}`);
+        if (scopes.has('mcp')) {
+          for (const [name, sc] of Object.entries(_resolve_mcp_for_harness(registry, 'codex'))) {
+            const got = parsed.mcp_servers?.[name];
+            if (!got || !paths_equal(got.command, sc.command)) {
+              issues.push(`config.toml 未匹配 MCP ${name}`);
+            }
+          }
         }
+      } catch (err) {
+        issues.push(`config.toml 解析失败: ${err.message}`);
       }
-    } catch (err) {
-      issues.push(`config.toml 解析失败: ${err.message}`);
     }
     report.push({ harness: 'codex', ok: issues.length === 0, issues });
   }
 
   // --- dsh ---
-  {
+  if (harnesses.has('dsh')) {
     const cfg = registry.harnesses.dsh;
     const issues = [];
-    if (!fs.existsSync(cfg.agents_md) || file_sha256(cfg.agents_md) !== rules_src_hash) {
-      issues.push('AGENTS.md 未同步');
-    }
-    for (const skill of resolve_skills_for_harness(registry, 'dsh')) {
-      const link_path = path.join(cfg.skills_dir, skill.name);
-      if (!is_reparse_point(link_path) || !paths_equal(read_link_resolved(link_path), skill.path)) {
-        issues.push(`skill 链接异常: ${skill.name}`);
+    if (scopes.has('rules')) {
+      if (!fs.existsSync(cfg.agents_md) || file_sha256(cfg.agents_md) !== rules_src_hash) {
+        issues.push('AGENTS.md 未同步');
       }
     }
-    const pkg_json = JSON.parse(fs.readFileSync(cfg.package_json, 'utf8'));
-    const nm_root = path.join(cfg.profile_dir, 'node_modules');
-    for (const p of _resolve_plugins_for_harness(registry, 'dsh')) {
-      const pkg_name = p.package_name || p.name;
-      const expected_dep = `link:${to_posix_path(p.path)}`;
-      if (pkg_json.dependencies?.[pkg_name] !== expected_dep) {
-        issues.push(`package.json 依赖未指向新路径: ${pkg_name}`);
-      }
-      const nm_link = path.join(nm_root, ...pkg_name.split('/'));
-      if (!is_reparse_point(nm_link) || !paths_equal(read_link_resolved(nm_link), p.path)) {
-        issues.push(`node_modules 链接异常: ${pkg_name}`);
-      }
-    }
-    try {
-      const patch_arr = parse_dsh_yaml(read_text_or_empty(cfg.cordis_patch)) || [];
-      for (const [name, sc] of Object.entries(_resolve_mcp_for_harness(registry, 'dsh'))) {
-        const hit = patch_arr.find(
-          (item) => item?.id === `mcp-${name}` && item?.name === '@deepseek-ai/dsh-mcp-client'
-        );
-        if (!hit || !paths_equal(hit.config?.command, sc.command)) {
-          issues.push(`cordis.patch.yml 未匹配 MCP ${name}`);
+    if (scopes.has('skills')) {
+      for (const skill of resolve_skills_for_harness(registry, 'dsh')) {
+        const link_path = path.join(cfg.skills_dir, skill.name);
+        if (!is_reparse_point(link_path) || !paths_equal(read_link_resolved(link_path), skill.path)) {
+          issues.push(`skill 链接异常: ${skill.name}`);
         }
       }
-    } catch (err) {
-      issues.push(`cordis.patch.yml 解析失败: ${err.message}`);
+    }
+    if (scopes.has('plugins')) {
+      const pkg_json = JSON.parse(fs.readFileSync(cfg.package_json, 'utf8'));
+      const nm_root = path.join(cfg.profile_dir, 'node_modules');
+      for (const p of _resolve_plugins_for_harness(registry, 'dsh')) {
+        const pkg_name = p.package_name || p.name;
+        const expected_dep = `link:${to_posix_path(p.path)}`;
+        if (pkg_json.dependencies?.[pkg_name] !== expected_dep) {
+          issues.push(`package.json 依赖未指向新路径: ${pkg_name}`);
+        }
+        const nm_link = path.join(nm_root, ...pkg_name.split('/'));
+        if (!is_reparse_point(nm_link) || !paths_equal(read_link_resolved(nm_link), p.path)) {
+          issues.push(`node_modules 链接异常: ${pkg_name}`);
+        }
+      }
+    }
+    if (scopes.has('mcp')) {
+      try {
+        const patch_arr = parse_dsh_yaml(read_text_or_empty(cfg.cordis_patch)) || [];
+        for (const [name, sc] of Object.entries(_resolve_mcp_for_harness(registry, 'dsh'))) {
+          const hit = patch_arr.find(
+            (item) => item?.id === `mcp-${name}` && item?.name === '@deepseek-ai/dsh-mcp-client'
+          );
+          if (!hit || !paths_equal(hit.config?.command, sc.command)) {
+            issues.push(`cordis.patch.yml 未匹配 MCP ${name}`);
+          }
+        }
+      } catch (err) {
+        issues.push(`cordis.patch.yml 解析失败: ${err.message}`);
+      }
     }
     report.push({ harness: 'dsh', ok: issues.length === 0, issues });
   }
