@@ -8,8 +8,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
+import { managed_env, sync_profile, clean_profile, check_profile } from './hub/dsh_profile.mjs';
 import { parse as parse_toml } from 'smol-toml';
 import {
+  MANAGED_START,
+  MANAGED_END,
   archive_existing_entry,
   ensure_dir,
   ensure_junction,
@@ -94,14 +97,31 @@ export function resolve_skills_for_harness(registry, harness_name) {
   return result.sort((a, b) => a.name.localeCompare(b.name));
 }
 
-function _resolve_mcp_for_harness(registry, harness_name) {
+export function resolve_mcp_for_harness(registry, harness_name) {
   const out = {};
   for (const [name, cfg] of Object.entries(registry.mcp || {})) {
     if (_has_target(cfg.targets, harness_name)) {
       out[name] = cfg;
     }
   }
+  if (registry.hub?.enabled === true) {
+    const env = managed_env(registry, harness_name);
+    out['agent-hub'] = {
+      transport: 'stdio',
+      command: registry.hub.node_bin || process.execPath,
+      args: [path.join(import.meta.dirname, 'cli.mjs'), 'mcp', '--caller', harness_name],
+      ...(Object.keys(env).length ? { env } : {}),
+    };
+  }
   return out;
+}
+
+function _matches_server(got, expected, name) {
+  if (!got) return false;
+  if (expected.url) return got.url === expected.url;
+  if (!paths_equal(got.command, expected.command)) return false;
+  return name !== 'agent-hub' || (JSON.stringify(got.args) === JSON.stringify(expected.args) &&
+    JSON.stringify(got.env || {}) === JSON.stringify(expected.env || {}));
 }
 
 function _resolve_plugins_for_harness(registry, harness_name) {
@@ -159,6 +179,9 @@ function _build_codex_managed_toml(cfg, plugins, mcp_map) {
       lines.push(`command = ${_toml_str(server_cfg.command)}`);
       const args_list = (server_cfg.args || []).map(_toml_str).join(', ');
       lines.push(`args = [${args_list}]`);
+      if (server_name === 'agent-hub') {
+        lines.push('env_vars = ["AGENT_HUB_CALL_CHAIN", "AGENT_HUB_TASK_ID", "AGENT_HUB_HOME"]');
+      }
       if (server_cfg.cwd) {
         lines.push(`cwd = ${_toml_str(server_cfg.cwd)}`);
       }
@@ -324,7 +347,7 @@ export function sync_antigravity(registry, state, ctx) {
   if (scopes.has('mcp')) {
     const prev_mcp_names = new Set(state.antigravity?.mcp_servers || []);
     next_state.mcp_servers = [];
-    const agy_mcp = _resolve_mcp_for_harness(registry, 'antigravity');
+    const agy_mcp = resolve_mcp_for_harness(registry, 'antigravity');
     let current_json = { mcpServers: {} };
     if (fs.existsSync(cfg.mcp_config)) {
       const raw = fs.readFileSync(cfg.mcp_config, 'utf8').trim();
@@ -475,7 +498,7 @@ export function sync_codex(registry, state, ctx) {
 
   // 4. config.toml (关闭冲突旧插件 + 托管块增量更新 + 严格解析校验)
   if (scopes.has('plugins') || scopes.has('mcp')) {
-    const codex_mcp = scopes.has('mcp') ? _resolve_mcp_for_harness(registry, 'codex') : {};
+    const codex_mcp = scopes.has('mcp') ? resolve_mcp_for_harness(registry, 'codex') : {};
     if (scopes.has('mcp')) {
       next_state.mcp_servers = Object.keys(codex_mcp);
     }
@@ -486,7 +509,33 @@ export function sync_codex(registry, state, ctx) {
         toml_text = _set_toml_plugin_disabled(toml_text, dis_plugin);
       }
     }
-    const managed_toml = _build_codex_managed_toml(cfg, codex_plugins, codex_mcp);
+    // 跳过用户已在托管块外手写的同名 mcp_servers，避免 TOML 重复定义报错。
+    const unmanaged_toml = upsert_managed_block(toml_text, '');
+    let unmanaged_mcp = {};
+    try {
+      unmanaged_mcp = parse_toml(unmanaged_toml).mcp_servers || {};
+    } catch {
+      // 托管块外解析失败时交由后续 write_toml_validated 统一报错
+    }
+    const filtered_codex_mcp = {};
+    for (const [name, server_cfg] of Object.entries(codex_mcp)) {
+      if (Object.hasOwn(unmanaged_mcp, name)) {
+        warnings.push(`Codex config.toml 已在托管块外定义 [mcp_servers.${name}]，跳过托管写入以免重复定义`);
+      } else {
+        filtered_codex_mcp[name] = server_cfg;
+      }
+    }
+    let managed_toml = _build_codex_managed_toml(cfg, codex_plugins, filtered_codex_mcp);
+    // 插件和 MCP 共用托管块。局部同步时原样保留未选择的段落。
+    const start = toml_text.indexOf(MANAGED_START);
+    const end = toml_text.indexOf(MANAGED_END);
+    if (start >= 0 && end > start && !(scopes.has('plugins') && scopes.has('mcp'))) {
+      const body = toml_text.slice(start + MANAGED_START.length, end).trim();
+      const sections = body.split(/\r?\n(?=\[)/);
+      const retained = sections.filter(section => section.startsWith('[mcp_servers.') !== scopes.has('mcp'));
+      const parts = scopes.has('mcp') ? [...retained, managed_toml] : [managed_toml, ...retained];
+      managed_toml = parts.map(part => part.trim()).filter(Boolean).join('\n\n');
+    }
     const final_toml = upsert_managed_block(toml_text, managed_toml);
     const toml_changed = write_toml_validated(
       cfg.config_toml,
@@ -614,7 +663,7 @@ export function sync_dsh(registry, state, ctx) {
 
   // 4. MCP (托管块增量写入 cordis.patch.yml + 支持 !!js 标签解析校验)
   if (scopes.has('mcp')) {
-    const dsh_mcp = _resolve_mcp_for_harness(registry, 'dsh');
+    const dsh_mcp = resolve_mcp_for_harness(registry, 'dsh');
     next_state.mcp_servers = Object.keys(dsh_mcp);
     const patch_text = read_text_or_empty(cfg.cordis_patch);
     const managed_yaml = _build_dsh_managed_yaml(dsh_mcp);
@@ -630,6 +679,16 @@ export function sync_dsh(registry, state, ctx) {
     );
   }
 
+  if (state.dsh?.bridge) next_state.bridge = state.dsh.bridge;
+  if (scopes.has('mcp') || scopes.has('plugins')) {
+    if (registry.hub?.enabled === true) {
+      next_state.bridge = sync_profile(cfg, next_state.bridge, ctx);
+      actions.push('已同步 bridge-acp');
+    } else if (next_state.bridge) {
+      clean_profile(next_state.bridge);
+      delete next_state.bridge;
+    }
+  }
   state.dsh = next_state;
   return { actions, warnings };
 }
@@ -647,7 +706,7 @@ export function check_all_status(registry, ctx = {}) {
   const scopes = _resolve_scopes(ctx);
   const harnesses = _resolve_harnesses(ctx);
   const report = [];
-  const rules_src_hash = fs.existsSync(registry.rules.source)
+  const rules_src_hash = scopes.has('rules') && registry.rules?.source && fs.existsSync(registry.rules.source)
     ? file_sha256(registry.rules.source)
     : null;
 
@@ -695,12 +754,12 @@ export function check_all_status(registry, ctx = {}) {
       }
     }
     if (scopes.has('mcp')) {
-      const agy_mcp = _resolve_mcp_for_harness(registry, 'antigravity');
+      const agy_mcp = resolve_mcp_for_harness(registry, 'antigravity');
       const raw_mcp = fs.existsSync(cfg.mcp_config) ? fs.readFileSync(cfg.mcp_config, 'utf8').trim() : '';
       const mcp_json = raw_mcp ? JSON.parse(raw_mcp) : { mcpServers: {} };
       for (const [name, sc] of Object.entries(agy_mcp)) {
         const got = mcp_json.mcpServers?.[name];
-        if (!got || !paths_equal(got.command, sc.command)) {
+        if (!_matches_server(got, sc, name)) {
           issues.push(`mcp_config.json 未匹配 ${name}`);
         }
       }
@@ -742,9 +801,9 @@ export function check_all_status(registry, ctx = {}) {
           }
         }
         if (scopes.has('mcp')) {
-          for (const [name, sc] of Object.entries(_resolve_mcp_for_harness(registry, 'codex'))) {
+          for (const [name, sc] of Object.entries(resolve_mcp_for_harness(registry, 'codex'))) {
             const got = parsed.mcp_servers?.[name];
-            if (!got || !paths_equal(got.command, sc.command)) {
+            if (!_matches_server(got, sc, name)) {
               issues.push(`config.toml 未匹配 MCP ${name}`);
             }
           }
@@ -791,11 +850,12 @@ export function check_all_status(registry, ctx = {}) {
     if (scopes.has('mcp')) {
       try {
         const patch_arr = parse_dsh_yaml(read_text_or_empty(cfg.cordis_patch)) || [];
-        for (const [name, sc] of Object.entries(_resolve_mcp_for_harness(registry, 'dsh'))) {
+        if (registry.hub?.enabled) issues.push(...check_profile(cfg));
+        for (const [name, sc] of Object.entries(resolve_mcp_for_harness(registry, 'dsh'))) {
           const hit = patch_arr.find(
             (item) => item?.id === `mcp-${name}` && item?.name === '@deepseek-ai/dsh-mcp-client'
           );
-          if (!hit || !paths_equal(hit.config?.command, sc.command)) {
+          if (!_matches_server(hit?.config, sc, name)) {
             issues.push(`cordis.patch.yml 未匹配 MCP ${name}`);
           }
         }
@@ -846,6 +906,7 @@ export function clean_managed(registry, state, ctx) {
 
   // dsh
   const dsh = registry.harnesses.dsh;
+  clean_profile(state.dsh?.bridge);
   for (const s of state.dsh?.skills || []) {
     const link_path = path.join(dsh.skills_dir, s);
     if (is_reparse_point(link_path)) fs.unlinkSync(link_path);

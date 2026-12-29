@@ -97,7 +97,15 @@ Serial_handler_t* serial_get_handler(void) {
 - 项目的施工完毕并且用户拍板确定修改后要更新LOG和README
 - **重点！**关于定位问题相关对话，一定要给出可能性高的、常见的方案和问题所在，一些少见、概率低的以及无意义的建议和猜测不要给出！
 
-# 四、文档说明
+# 四、多 agent 协作说明
+
+- 跨 Harness（Antigravity、Codex、DSH）协作统一通过 `agent-hub` MCP 进行，禁止绕过直接运行对方 CLI，以免会话脱离工作区挂载或丢失追踪。
+- **派发与续聊**：使用 `task_dispatch` 派发任务、`task_wait` 等待进度或终态、`task_followup` 沿用原会话继续、`task_steer` 向运行中任务插话、`task_stop` 中止任务；调用前可用 `peer_models` 查询模型与思考深度（Codex 支持 `fast_mode`），用 `peer_capabilities` 查询三家各自安装的 MCP/插件/技能。
+- **工作区与群聊汇流**：每次派发必须传入项目绝对路径 `cwd`，让会话挂载到目标 Harness 的对应工作区。在 Agent-Hub「项目」群聊室中触发的任务必须透传 `room_id`（环境存在 `AGENT_HUB_ROOM_ID` 时会自动带入），需要核查更早对话时调用 `room_read_history` 或读取提示中的 `transcript.md` 路径。
+- **权限与写入隔离**：跨端任务默认只读；确需修改文件时传 `allow_edits: true`。同一仓库同时存在 2 个及以上可写子代理并行（`swarm_launch`）时，自动或显式启用 `isolate: true`（独立 Git worktree），审阅 diff 后再用 `task_apply` 或 `task_discard` 处理。遇到 `waiting_approval` 时立即告知用户前往 Agent-Hub 控制台确认，不得重复重发。
+- **防死循环与分工记录**：遵守调用链深度限制（默认 `max_depth = 2`，禁止 `A -> B -> A` 回环）。复杂或长周期任务配合下方 `docs/PLAN.md` 与 `docs/REPORT.md` 分区记录。
+
+# 五、文档说明
 
 ### 约束文档说明：
 - README：项目现在是什么，如何运行，目录和主要能力。
@@ -112,13 +120,42 @@ Serial_handler_t* serial_get_handler(void) {
 - 注意HANDOFFF文档不是越长越好！多用索引功能告诉下一个会话相关信息从哪一份文档中读，而不是全写在HANDOFF中。
 - 注意HANDOFF不是写给用户看的，目的不是总结当前项目进度，而是约束下一个模型，划定好任务边界。
 
+### 多agent 协作文档说明：
+- 一般会使用PLAN.md和REPORT.md来负责多agent的协作
+- PLAN由规划代理负责，负责向执行代理派发任务；REPORT由执行代理负责，确认任务并完工后，编写报告文档并由规划代理验收。
+- PLAN的编写可参考下方
+```
+# docs/PLAN.md — 当前任务派单（仅 Antigravity 维护，每代理最多最近 3 条）
+> 更新时间：2026-12-27 
+> 当前路线：......
+> 汇报仅写入 [docs/REPORT.md](REPORT.md) 各自区域；构建与测试命令见 [docs/RUNBOOK.md](RUNBOOK.md)。
+
+## PLAN to Codex
+
+## PLAN to Antigravity
+
+## PLAN to dsh
+```
+- REPORT的编写可参考下方
+```
+# docs/REPORT.md — 各 Harness 执行报告（每区仅保留最近 3 条）
+> 规则：三大 harness（`Antigravity`、`Codex`、`dsh`）各自独占一块区域，不按时间混排；每区最多保留最近 3 条（最新在上）。
+> 历史已完成记录统一归档于 [docs/LOG.md](LOG.md)。其他代理仅可编辑自身所属区域。
+
+## REPORT from Codex
+
+## REPORT from Antigravity
+
+## REPORT from dsh
+```
+
 ### 其它注意事项：
 - 1. README和SPEC是需要通读的；LOG不需要通读，一般在需要检索项目历史等操作时进行信息检索即可；HANDOFF只在会话交接任务时使用。
 - 2. 何时需要编写SPEC？由用户主导，你不需要管。
 - 3. 何时需要编写README？写什么？每当项目阶段性地完成一部分就需要写，这个文档实时性并不需要很高。一般只需要修改项目当前状态即可（项目简介、运行环境一般不会频繁更改）。
 - 4. 何时需要编写LOG？写什么？只有在进行了修改代码、更改环境等实质性操作才需要编写LOG，仅仅是思考并不需要编写; 注意并不是一旦改了代码或环境就要写，需要等待用户拍板确定保留当前的更改才写。一般只需要写实际实施的操作，只写跟实际功能、配置等相关的内容。（在有必要的情况下，可以加入决策原因、影响面、可能潜在的问题）。
 
-# 五、硬约束
+# 六、硬约束
 - 1. main.c、test.c这类顶层模块，与AGENTS.md、SPEC.md这类高层级的约束禁止修改，除非用户强制要求，不然只能由用户动。
 - 2. 动手修改代码，更改环境等操作必须先征得用户同意（每一次都要，用户同意一次不代表之后所有操作都同意）！如果用户在提示词中加入了类似允许修改代码、可以动手等字词方可动手！一定注意定位问题，寻找原因≠让你直接动手解决！
 - 3. 每次实操过程中，如果遇到了疑问点，必须在交付时向用户提出让用户进行确认。

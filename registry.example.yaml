@@ -2,6 +2,30 @@
 # 复制为本机 registry.yaml 并替换 <USER> 与 <AGENT_ROOT>，再执行 agent-mgr.cmd sync
 version: 1
 
+# 按需开启。sync --only mcp 注册三家入口并生成 DSH bridge-acp。
+hub:
+  enabled: false
+  port: 18421
+  max_depth: 2
+  max_rounds: 8
+  sync_proxy: false
+  env: {}
+  defaults:
+    codex: { fast_mode: false }
+network:
+  mode: follow_system
+  proxy_url: http://127.0.0.1:7877
+  routes: { codex: proxy, antigravity: proxy, dsh: direct }
+permissions:
+  default: default
+  harnesses: {}
+  workspaces: {}
+  rules:
+    - id: deny-secrets
+      category: file
+      action: deny
+      pattern: "**/.env"
+
 harnesses:
   antigravity:
     home: C:\Users\<USER>\.gemini

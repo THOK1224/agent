@@ -30,6 +30,8 @@ plugins/antigravity/llm-bridge/state.json
 !**/.env.example
 
 # 本机运行时状态、日志与备份
+/.agent-hub/
+manager/data/
 manager/.state.json
 manager/.backups/
 mcp/vofa-serial-mcp/logs/

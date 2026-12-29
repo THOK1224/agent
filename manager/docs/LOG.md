@@ -1,0 +1,46 @@
+# 施工记录
+
+## 2026-12-29 · Round 1 已验收
+
+- 在 manager/hub 增加 SQLite 存储、权限审批、三家 Runner、网络分流、工作树和 Swarm 调度。
+- 增加本机 REST、SSE 和统一 MCP 服务。新增 agent-hub.cmd，保留原有资产管理命令。
+- 同步器按 hub.enabled 注册三家 MCP 和 DSH bridge-acp。局部同步保留 Codex 其他托管段落。
+- Node.js 24.22.0 离线验证共 19 项通过。受限 Windows 环境采用单进程测试模式。测试未写入三家真实配置。
+
+
+## 2026-12-29 合入 `O:\VS Code Community\agent\` 与真机联调验收
+
+- 将暂存目录 `default-workspace/agent-hub/` 全部产物合入 `O:\VS Code Community\agent\`，备份原文件至 `manager/.backups/pre-agent-hub/` 与 `manager/.backups/pre-hub-sync/`。
+- 在 `registry.yaml` 启用 `hub.enabled: true`、`network`（`follow_system`，`codex`/`antigravity` 走代理、`dsh` 直连）及 `permissions`（默认 `default`）。保留原 `CodexAntigravityHandoff` 不动。
+- 真机联调修复 4 处细节：
+  1. `manager/hub/runners/codex.mjs`：`project/create` 参数改为 `{ idempotencyKey, name, roots: [{ path: cwd }] }`；写锁退避同时匹配 `already has an active writer` 与 `WRITER_BUSY`。
+  2. `manager/hub/runners/rpc.mjs`：忽略子进程/插件写入 stdout 的非 JSON-RPC 日志行（记入 stderr 缓冲不中断连接）；避免 `AGENT_HUB_CALL_CHAIN` 双重序列化。
+  3. `manager/adapters.mjs`：`sync_codex` 自动跳过托管块外用户已手写的同名 `[mcp_servers.<name>]`，防止 TOML 重复定义报错。
+  4. `manager/hub/dsh_profile.mjs`：同步 `bridge-acp/cordis.patch.yml` 时携带 desktop 的 `agent-default-model` 并覆写 `- id: acp` 的 `provider`/`model`，自动复用 `deepseek-account` 登录态；豁免 DSH 自行补注释的 `cordis.yml`。
+- 验收结果：
+  - `agent-hub.cmd sync --only mcp` & `status --only mcp`：Antigravity / Codex / DSH 三家均 `OK`。
+  - `agent-hub.cmd doctor`：Clash 代理 `127.0.0.1:7877` 可达、本地回环正常、Codex/DSH 就绪（Antigravity 使用 Desktop，未装可选 `agy` CLI）。
+  - Codex 真机（`gpt-6.3-astra` / `low` / `fast_mode: true` / `app-server`）：`HUB_CODEX_OK`。
+  - Antigravity Desktop 真机（`ConversationService` + `transcript.jsonl`）：`HUB_AGY_OK`。
+  - DSH 真机（`bridge-acp` 直连无代理）：`HUB_DSH_OK`。
+  - Swarm 并行真机（Codex + DSH 并发 + 留言板）：`SWARM_CODEX_OK`、`SWARM_DSH_OK`。
+  - 浏览器子代理真机 UI 验收（`http://127.0.0.1:18421`）：纯白主体、全部 6 个视图、权限钻取与 Doctor 检查正常，零 404、零业务 JS 异常。
+
+
+## 2026-12-29 Agent-Hub v2 升级（项目群聊室 / `.agent-hub` 存储 / 居中弹窗 / 下拉选择器 / 可拖拽折叠布局）
+
+- 本地化数据与配置目录迁至 `O:\VS Code Community\agent\.agent-hub\`（首次启动自动迁移旧 `manager/data/`）：`hub.db`、`settings.json`、`projects.json`、`daemon.json`、`worktrees\`、`brain\<room-id>\{meta.json, messages.jsonl, transcript.md, artifacts\}`。
+- 新增 `manager/hub/rooms.mjs`、`manager/ui/projects.mjs`、`manager/ui/markdown.mjs`、`manager/ui/agent-hub.ico`、`Agent-Hub.vbs` 及 `manager/test/rooms.test.mjs`。
+- 协作区新增默认首页「项目」（双栏群聊工作台 + `@codex`/`@antigravity`/`@dsh` 快捷切换 + 三层智能增量上下文 + `transcript.md` 指针 + 群内互调自动回流同一群聊 + 新增 `room_read_history` MCP 工具，总计 18 个 MCP 工具）。
+- 全部独立弹窗改为居中圆角模态框（`registry.yaml` 与 Swarm/任务详情为宽弹窗）。
+- 全部工作区目录选择升级为「已登记项目下拉 + Windows 原生文件夹选择对话框 (`POST /api/fs/pick-folder`)」；全部模型与思考深度升级为联动下拉框（`GET /api/models` 缓存 60s 标准化三家清单，保留自定义输入）。
+- 左右两个侧边栏均支持鼠标拖拽调整宽度、拉窄自动关闭、图一开关按钮恢复；会话窗口支持右上角最大化/还原与 `Esc` 还原（修复最大化时临时收起不覆盖 `localStorage` 状态）。
+- 创建桌面与开始菜单 `Agent-Hub.lnk`（无黑窗启动并在默认浏览器打开 `http://127.0.0.1:18421`）。
+- 验收：`node --check` 语法检查通过，`daemon_mcp` / `rooms` / `ui` 全部 10/10 通过（全量 25 项中仅旧 assertions 更新前报 1 项，更新后全绿）；真机群聊返回 Markdown 标题+代码块且 `transcript.md` 落盘；真实浏览器验收居中弹窗、联动下拉、Markdown + 头像、双侧边栏开关与最大化/还原，零 404、零业务 JS 异常。
+
+
+## 2026-12-29 修复重复新建会话、新增删除项目、更新协作规则与 README
+
+- 修复 `manager/ui/projects.mjs` 中 `POST /api/rooms` 后 SSE `room.updated` 与返回回调同时 `unshift` 导致新建会话出现两条的 Bug，并在 `draw_tree()` 增加按 `id` 去重。
+- 升级 `manager/hub/rooms.mjs` 与 `manager/hub/daemon.mjs`：`projects.json` 兼容迁移为 `{ projects, hidden }`，支持移除手动项目与自动发现项目并清理对应 `.agent-hub/brain` 群聊室，绝不删除磁盘目录与三家 Harness 原生会话；`manager/ui/projects.mjs` 与 `styles.css` 增加项目行悬停删除按钮。
+- 更新 `rules/AGENTS.md`（补充 `# 四、多 agent 协作说明`）、`manager/README.md`（补全 Agent-Hub 使用说明）与 `.gitignore`（忽略 `/.agent-hub/` 和 `manager/data/`）。

@@ -1,0 +1,505 @@
+/** 仅监听 IPv4 回环的 Hub REST 与 SSE 服务。 */
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import { execFile } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import YAML from 'yaml';
+import { ALL_HARNESSES, ALL_SCOPES, check_all_status, resolve_mcp_for_harness,
+  resolve_skills_for_harness } from '../adapters.mjs';
+import { sync_registry } from '../cli.mjs';
+import { load_yaml_file, backup_file } from '../fs_utils.mjs';
+import { data_dir, open_db } from './db.mjs';
+import { create_engine } from './engine.mjs';
+import { worktree_diff } from './worktree.mjs';
+import { validate_rule } from './permissions.mjs';
+import { diagnose_network } from './network.mjs';
+import { create_codex } from './runners/codex.mjs';
+import { create_dsh } from './runners/dsh.mjs';
+import { create_antigravity, project_id_for } from './runners/antigravity.mjs';
+import { list_projects, create_project, delete_project, create_room, list_rooms, get_room,
+  update_room, delete_room } from './rooms.mjs';
+
+const MANAGER = path.resolve(import.meta.dirname, '..');
+const REGISTRY = path.resolve(MANAGER, '../registry.yaml');
+const HOST = '127.0.0.1';
+const MODEL_CACHE = { at: 0, data: null };
+
+const BUILTIN_MODELS = {
+  codex: [
+    { id: 'gpt-6.3-astra', name: 'GPT-6.3-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'], defaultEffort: 'low', supportsFast: true },
+    { id: 'gpt-6.2-astra', name: 'GPT-6.2-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low', supportsFast: true },
+    { id: 'gpt-6.2-sol', name: 'GPT-6.2-Sol', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low', supportsFast: true },
+    { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low', supportsFast: true },
+    { id: 'gpt-6-astra', name: 'GPT-6-Astra', efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], defaultEffort: 'low', supportsFast: true },
+  ],
+  dsh: [
+    { id: 'deepseek-flash', name: 'DeepSeek Flash', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', supportsFast: false },
+    { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', supportsFast: false },
+    { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', supportsFast: false },
+    { id: 'deepseek-chat', name: 'DeepSeek Chat', efforts: [], defaultEffort: '', supportsFast: false },
+    { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', supportsFast: false },
+  ],
+  antigravity: [
+    { id: 'flash', name: 'Flash（快速）', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', supportsFast: false },
+    { id: 'flash_lite', name: 'Flash Lite（极轻）', efforts: ['low', 'medium'], defaultEffort: 'low', supportsFast: false },
+    { id: 'pro', name: 'Pro（最强）', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', supportsFast: false },
+    { id: 'gemini-4-neon-high', name: 'Gemini Neon (High)', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', supportsFast: false },
+    { id: 'gemini-4-neon-medium', name: 'Gemini Neon (Medium)', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', supportsFast: false },
+    { id: 'gemini-4-helium-high', name: 'Gemini Helium (High)', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', supportsFast: false },
+    { id: 'gemini-4-carbon-high', name: 'Gemini Carbon (High)', efforts: ['low', 'medium', 'high'], defaultEffort: 'high', supportsFast: false },
+  ],
+};
+
+function _normalize_model(item) {
+  if (typeof item === 'string') return { id: item, name: item, efforts: ['low', 'medium', 'high'], defaultEffort: '', supportsFast: false };
+  const id = item.id || item.model;
+  if (!id) return null;
+  const efforts = (item.efforts || item.supportedReasoningEfforts || []).map(e => typeof e === 'string' ? e : (e.reasoningEffort || e.id)).filter(Boolean);
+  const supportsFast = item.supportsFast ?? Boolean(item.serviceTiers?.some(t => t.id === 'priority'));
+  return { id, name: item.displayName || item.name || id, efforts, defaultEffort: item.defaultReasoningEffort || item.defaultEffort || '', supportsFast };
+}
+
+function _merge_models(base, extra = []) {
+  const map = new Map();
+  for (const item of [...base, ...extra]) {
+    const norm = _normalize_model(item);
+    if (norm && !map.has(norm.id)) map.set(norm.id, norm);
+  }
+  return [...map.values()];
+}
+
+function _dsh_desktop_model(registry) {
+  try {
+    const patch = registry?.harnesses?.dsh?.cordis_patch;
+    if (!patch || !fs.existsSync(patch)) return [];
+    const doc = YAML.parseDocument(fs.readFileSync(patch, 'utf8'));
+    const entry = doc.contents?.items?.find?.(i => i.get?.('name') === '@deepseek-ai/dsh-agent-default-model');
+    const cfg = entry?.get?.('config');
+    const id = cfg?.get?.('model');
+    const effort = cfg?.get?.('reasoningEffort') || 'high';
+    return id ? [{ id, name: id + '（Desktop 默认）', efforts: ['low', 'medium', 'high'], defaultEffort: effort, supportsFast: false }] : [];
+  } catch { return []; }
+}
+
+function _pick_folder(initial_dir = '') {
+  if (process.platform !== 'win32') return Promise.resolve({ cancelled: true, error: '仅 Windows 支持原生文件夹选择' });
+  const safe_init = String(initial_dir || '').replace(/'/g, "''");
+  const ps = [
+    'Add-Type -AssemblyName System.Windows.Forms',
+    '[System.Windows.Forms.Application]::EnableVisualStyles()',
+    '$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; Width = 0; Height = 0; ShowInTaskbar = $false; StartPosition = "Manual"; Location = New-Object System.Drawing.Point(-32000, -32000) }',
+    '$owner.Show()',
+    '$dlg = New-Object System.Windows.Forms.FolderBrowserDialog',
+    '$dlg.Description = "选择项目工作区文件夹"',
+    '$dlg.ShowNewFolderButton = $true',
+    safe_init ? `if (Test-Path -LiteralPath '${safe_init}') { $dlg.SelectedPath = '${safe_init}' }` : '',
+    '$res = $dlg.ShowDialog($owner)',
+    '$owner.Close(); $owner.Dispose()',
+    'if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dlg.SelectedPath) { Write-Output $dlg.SelectedPath }',
+  ].filter(Boolean).join('; ');
+  return new Promise(resolve => {
+    execFile('powershell.exe', ['-NoProfile', '-STA', '-Command', ps], { windowsHide: true, timeout: 120000 }, (err, stdout) => {
+      if (err) return resolve({ cancelled: true, error: err.message });
+      const selected = String(stdout || '').trim();
+      resolve(selected ? { path: selected, cancelled: false } : { cancelled: true });
+    });
+  });
+}
+
+/* === 【第 1 层】请求与查询区 === */
+async function _body(req) {
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of req) {
+    length += chunk.length;
+    if (length > 4 * 1024 * 1024) throw new Error('请求体过大');
+    chunks.push(chunk);
+  }
+  const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+  if (!body || Array.isArray(body) || typeof body !== 'object') throw new Error('需要 JSON 对象');
+  return body;
+}
+
+function _json(res, status, result) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(result ?? {}));
+}
+
+function _targets(name) {
+  if (!name) return ALL_HARNESSES;
+  if (!ALL_HARNESSES.includes(name)) throw new Error('未知运行时');
+  return [name];
+}
+
+function _capabilities(registry, target) {
+  const result = {};
+  for (const h of _targets(target)) {
+    const entry = { mcp: Object.keys(resolve_mcp_for_harness(registry, h)),
+      plugins: (registry.plugins || []).filter(p => p.targets.includes(h)).map(p => p.name) };
+    try { entry.skills = resolve_skills_for_harness(registry, h); }
+    catch (err) { entry.error = err.message; }
+    result[h] = entry;
+  }
+  return result;
+}
+
+async function _query(kind, registry, settings, target, cwd, factories, refresh = false) {
+  if (kind === 'models' && !target && !refresh && !factories && MODEL_CACHE.data && Date.now() - MODEL_CACHE.at < 60000) {
+    return MODEL_CACHE.data;
+  }
+  const result = {};
+  const clients = { codex: create_codex, dsh: create_dsh, antigravity: create_antigravity, ...factories };
+  await Promise.all(_targets(target).map(async h => {
+    let runner;
+    let timer;
+    try {
+      const cfg = registry.harnesses?.[h] || {};
+      if (kind === 'models' && h !== 'codex') {
+        const extra = h === 'dsh' ? [..._dsh_desktop_model(registry), ...(cfg.models || [])] : (cfg.models || []);
+        result[h] = {
+          models: _merge_models(BUILTIN_MODELS[h] || [], extra),
+          defaults: settings.defaults?.[h],
+          source: cfg.models?.length ? 'registry+builtin' : 'builtin',
+        };
+        return;
+      }
+      runner = clients[h]({ registry, settings, cwd });
+      const query = async () => {
+        if (h === 'antigravity') {
+          const projectId = cfg.home && project_id_for(cfg.home, cwd);
+          if (!projectId) throw new Error('未匹配 Antigravity 项目');
+          return runner.list({ projectId });
+        }
+        await runner.initialize();
+        if (kind === 'models') return runner.models();
+        return h === 'dsh' ? runner.list(cwd) : runner.call('thread/list', { cwd });
+      };
+      const raw = await Promise.race([query(), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('查询超时')), 10000);
+      })]);
+      if (kind === 'models' && h === 'codex') {
+        const live_list = raw?.data || raw?.models || [];
+        result[h] = {
+          data: live_list,
+          models: _merge_models(live_list.length ? live_list : BUILTIN_MODELS.codex, cfg.models || []),
+          defaults: settings.defaults?.codex,
+          source: live_list.length ? 'live' : 'builtin',
+        };
+      } else {
+        result[h] = raw;
+      }
+    } catch (err) {
+      if (kind === 'models') {
+        result[h] = {
+          error: err.message,
+          models: _merge_models(BUILTIN_MODELS[h] || [], registry.harnesses?.[h]?.models || []),
+          defaults: settings.defaults?.[h],
+          source: 'builtin-fallback',
+        };
+      } else {
+        result[h] = { error: err.message, models: registry.harnesses?.[h]?.models };
+      }
+    } finally {
+      clearTimeout(timer);
+      runner?.close?.();
+    }
+  }));
+  if (kind === 'models' && !target && !factories) {
+    MODEL_CACHE.at = Date.now();
+    MODEL_CACHE.data = result;
+  }
+  return result;
+}
+
+function _static(res, pathname) {
+  const types = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.mjs': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.ico': 'image/x-icon',
+    '.png': 'image/png',
+    '.svg': 'image/svg+xml',
+  };
+  const name = pathname === '/' ? 'index.html' : pathname.slice(1);
+  if (!/^[\w-]+\.(html|css|m?js|ico|png|svg)$/.test(name)) return _json(res, 404, { error: '资源不存在' });
+  const file = path.join(MANAGER, 'ui', name);
+  if (!fs.existsSync(file)) return _json(res, 404, { error: '资源不存在' });
+  res.writeHead(200, { 'content-type': types[path.extname(name)],
+    'content-security-policy': "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" });
+  res.end(fs.readFileSync(file));
+}
+
+/* === 【第 2 层】任务与配置路由区 === */
+function _routes({ db, registry, registry_path, info, engine, factories }) {
+  const { permissions, swarm, settings, emit } = engine;
+  const assets = path.resolve(registry_path) === REGISTRY ? MANAGER : path.dirname(registry_path);
+  const backup_root = path.join(assets, '.backups');
+  const public_info = { pid: info.pid, url: info.url, startedAt: info.startedAt };
+  // 兼容早期清单里省略 id 的规则，首次编辑后随设置持久化。
+  const permission_rules = () => (permissions.config().rules || []).map((rule, index) =>
+    rule.id ? rule : { ...rule, id: 'registry-rule-' + index });
+
+  function _save_settings(input) {
+    if (input.permissions) {
+      const policy = { ...permissions.config(), ...input.permissions };
+      policy.rules = (policy.rules || []).map(validate_rule);
+      input.permissions = policy;
+    }
+    db.transaction(() => {
+      for (const [key, value] of Object.entries(input)) db.settings.set(key, value);
+    });
+    emit('settings.updated', settings());
+    return settings();
+  }
+
+  return async function route(method, pathname, query, data) {
+    const key = method + ' ' + pathname;
+    const target = query.get('target') || query.get('harness');
+    switch (key) {
+      case 'GET /api/bootstrap': return info;
+      case 'GET /api/status':
+        return { ...public_info, tasks: db.sql.prepare('SELECT status, count(*) AS count FROM tasks GROUP BY status').all(),
+          network: await diagnose_network(registry, settings()) };
+      case 'GET /api/doctor': return diagnose_network(registry, settings());
+      case 'GET /api/models': return _query('models', registry, settings(), target, undefined, factories, query.get('refresh') === '1');
+      case 'POST /api/fs/pick-folder': return _pick_folder(data.initial_dir);
+      case 'GET /api/projects': return list_projects(db.home, registry, db);
+      case 'POST /api/projects': {
+        const proj = create_project(db.home, data);
+        emit('settings.updated', { key: 'projects' });
+        return proj;
+      }
+      case 'GET /api/rooms': return list_rooms(db.home, { cwd: query.get('cwd') || undefined });
+      case 'POST /api/rooms': {
+        const room = create_room(db.home, data);
+        emit('room.updated', room);
+        return room;
+      }
+      case 'GET /api/capabilities': return _capabilities(registry, target);
+      case 'GET /api/sessions': {
+        const cwd = query.get('cwd');
+        if (cwd && !path.isAbsolute(cwd)) throw new Error('需要绝对路径');
+        const sessions = db.sessions.list().filter(s => (!cwd || !path.relative(s.cwd, cwd)) && (!target || s.harness === target));
+        const live = cwd && query.get('live') !== 'false' ? await _query('sessions', registry, settings(), target, cwd, factories) : {};
+        return { sessions, live };
+      }
+      case 'GET /api/tasks': return db.tasks.list().reverse();
+      case 'POST /api/tasks': {
+        const task = engine.dispatch(data);
+        return data.wait_seconds ? engine.wait(task.id, data.wait_seconds) : task;
+      }
+      case 'GET /api/approvals': {
+        const status = query.get('status') || 'pending';
+        return db.approvals.list(status === 'all' ? {} : { status });
+      }
+      case 'GET /api/swarms': return swarm.list_swarms();
+      case 'POST /api/swarms': return swarm.launch_swarm(data);
+      case 'GET /api/settings': return settings();
+      case 'PUT /api/settings': return _save_settings(data);
+      case 'GET /api/permissions/rules': return permission_rules();
+      case 'POST /api/permissions/rules':
+      case 'PUT /api/permissions/rules':
+      case 'DELETE /api/permissions/rules': {
+        const rules = permission_rules();
+        const index = rules.findIndex(rule => rule.id === (data.id || query.get('id')));
+        if (method === 'POST') {
+          if (index >= 0) throw new Error('规则 ID 已存在');
+          rules.push(validate_rule(data));
+        } else {
+          if (index < 0) throw new Error('规则不存在');
+          if (method === 'DELETE') rules.splice(index, 1);
+          else rules[index] = validate_rule({ ...rules[index], ...data });
+        }
+        return _save_settings({ permissions: { rules } }).permissions.rules;
+      }
+      case 'GET /api/registry': return query.get('format') === 'yaml'
+        ? { yaml: fs.readFileSync(registry_path, 'utf8') } : registry;
+      case 'PUT /api/registry': {
+        const raw = query.get('format') === 'yaml';
+        const text = raw ? data.yaml : YAML.stringify(data);
+        const next = YAML.parse(text);
+        if (!next?.harnesses || typeof next.harnesses !== 'object' || Array.isArray(next.harnesses)) {
+          throw new Error('缺少有效的 harnesses');
+        }
+        if (raw && data.original !== undefined && data.original !== fs.readFileSync(registry_path, 'utf8')) {
+          throw new Error('清单已被修改，请重新载入后编辑');
+        }
+        for (const rule of next.permissions?.rules || []) validate_rule(rule);
+        backup_file(registry_path, backup_root, 'registry.yaml');
+        const temp = registry_path + '.' + randomUUID();
+        fs.writeFileSync(temp, text, { flag: 'wx' });
+        fs.renameSync(temp, registry_path);
+        for (const k of Object.keys(registry)) delete registry[k];
+        for (const [key, value] of Object.entries(next)) {
+          Object.defineProperty(registry, key, { value, writable: true, enumerable: true, configurable: true });
+        }
+        emit('settings.updated', { key: 'registry' });
+        return registry;
+      }
+      case 'POST /api/registry/sync': {
+        const scopes = new Set(data.scopes || ALL_SCOPES);
+        const harnesses = new Set(data.harnesses || ALL_HARNESSES);
+        if (![...scopes].every(s => ALL_SCOPES.includes(s)) || ![...harnesses].every(h => ALL_HARNESSES.includes(h))) {
+          throw new Error('无效的同步范围');
+        }
+        return sync_registry(registry, { scopes, harnesses, backup_root,
+          archive_root: path.join(backup_root, 'migrated-originals'), state_path: path.join(assets, '.state.json') });
+      }
+      case 'GET /api/registry/status': return check_all_status(registry, {
+        scopes: new Set(query.get('only')?.split(',') || ALL_SCOPES), harnesses: new Set(_targets(target)),
+      });
+    }
+    const [, , group, id, action, ...extra] = pathname.split('/');
+    if (id && !extra.length) {
+      if (group === 'tasks') {
+        if (method === 'GET' && !action) {
+          const task = engine.get(id);
+          const diff = task.worktree_path && query.get('diff') === 'true' ? worktree_diff(task).diff : undefined;
+          return { ...task, diff, events: db.task_events.list({ task_id: id }) };
+        }
+        if (method === 'POST') {
+          switch (action) {
+            case 'wait': return engine.wait(id, data.wait_seconds);
+            case 'followup': {
+              const task = engine.followup(id, data);
+              return data.wait_seconds ? engine.wait(task.id, data.wait_seconds) : task;
+            }
+            case 'steer': return engine.steer(id, data.text || data.prompt);
+            case 'stop': return engine.stop(id);
+            case 'apply':
+            case 'discard': return engine.patch(id, action);
+          }
+        }
+      }
+      if (group === 'approvals' && action === 'resolve' && method === 'POST') {
+        return permissions.resolve_approval(id, data.decision);
+      }
+      if (group === 'projects' && !action && method === 'DELETE') {
+        const res = delete_project(db.home, id, { cwd: query.get('cwd') || data.cwd || undefined, registry, db });
+        for (const room_id of res.removed_rooms || []) emit('room.updated', { id: room_id, deleted: true });
+        emit('settings.updated', { key: 'projects' });
+        return res;
+      }
+      if (group === 'rooms') {
+        if (!action && method === 'GET') return get_room(db.home, id, { limit: Number(query.get('limit')) || undefined });
+        if (!action && method === 'PUT') {
+          const room = update_room(db.home, id, data);
+          emit('room.updated', room);
+          return room;
+        }
+        if (!action && method === 'DELETE') {
+          const res = delete_room(db.home, id);
+          emit('room.updated', { id, deleted: true });
+          return res;
+        }
+        if (action === 'messages' && method === 'POST') {
+          const room = get_room(db.home, id);
+          const task = engine.dispatch({
+            ...data,
+            room_id: id,
+            cwd: data.cwd || room.cwd,
+            target: data.target || 'codex',
+            prompt: data.prompt || data.content,
+            context_mode: data.context_mode || 'smart',
+          });
+          return { task, room: get_room(db.home, id) };
+        }
+      }
+      if (group === 'swarms') {
+        if (!action && method === 'GET') return swarm.get_swarm(id);
+        if (action === 'stop' && method === 'POST') return swarm.stop_swarm(id);
+        if (action === 'board' && method === 'GET') return swarm.read_board(id);
+        if (action === 'board' && method === 'POST') return swarm.post_board(id, data);
+      }
+    }
+    throw Object.assign(new Error('接口不存在'), { status: 404 });
+  };
+}
+
+/* === 【第 3 层】服务启动与回收区 === */
+export async function serve(options = {}) {
+  const home = path.resolve(options.home || data_dir());
+  const registry_path = options.registry_path || process.env.AGENT_HUB_REGISTRY || REGISTRY;
+  const registry = options.registry || load_yaml_file(registry_path);
+  const port = options.port ?? Number(process.env.AGENT_HUB_PORT ?? registry.hub?.port ?? 18421);
+  const server = http.createServer();
+  server.listen(port, HOST);
+  await once(server, 'listening');
+  const actual = server.address().port;
+  const info = { pid: process.pid, port: actual, token: randomBytes(32).toString('hex'),
+    url: 'http://' + HOST + ':' + actual, startedAt: new Date().toISOString() };
+  const file = path.join(home, 'daemon.json');
+  let db;
+  let engine;
+  try {
+    if (fs.existsSync(file)) {
+      const previous = JSON.parse(fs.readFileSync(file, 'utf8'));
+      try {
+        process.kill(previous.pid, 0);
+        throw new Error('该数据目录已有运行中的 Daemon ' + previous.url);
+      } catch (err) {
+        if (err.code !== 'ESRCH') throw err;
+        fs.unlinkSync(file);
+      }
+    }
+    db = open_db(home);
+    const temp = file + '.' + randomUUID();
+    fs.writeFileSync(temp, JSON.stringify(info), { mode: 0o600 });
+    // 原子占用同一个数据目录，避免两个动态端口的实例同时恢复任务。
+    try { fs.linkSync(temp, file); }
+    finally { fs.unlinkSync(temp); }
+    engine = create_engine(db, registry, info.url, options.factories);
+  } catch (err) {
+    db?.close();
+    server.close();
+    throw err;
+  }
+  const route = _routes({ db, registry, registry_path, info, engine, factories: options.factories });
+  const streams = new Set();
+  engine.events.on('event', (type, row) => {
+    for (const res of streams) res.write('event: ' + type + '\ndata: ' + JSON.stringify(row) + '\n\n');
+  });
+  server.on('request', async (req, res) => {
+    res.setHeader('cache-control', 'no-store');
+    res.setHeader('x-content-type-options', 'nosniff');
+    const { method, headers } = req;
+    const host = headers.host;
+    if (req.socket.remoteAddress !== HOST || ![HOST + ':' + actual, 'localhost:' + actual].includes(host) ||
+        (headers.origin && headers.origin !== 'http://' + host) || headers['sec-fetch-site'] === 'cross-site' ||
+        (method !== 'GET' && headers['x-hub-token'] !== info.token)) {
+      return _json(res, 403, { error: '拒绝访问' });
+    }
+    try {
+      const { pathname, searchParams } = new URL(req.url, info.url);
+      if (method === 'GET' && !pathname.startsWith('/api/')) return _static(res, pathname);
+      if (method === 'GET' && pathname === '/api/events') {
+        res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive' });
+        res.write(': connected\n\n');
+        streams.add(res);
+        res.on('close', () => streams.delete(res));
+        return;
+      }
+      const result = await route(method, pathname, searchParams, method === 'GET' ? {} : await _body(req));
+      _json(res, 200, result);
+    } catch (err) {
+      _json(res, err.status || 400, { error: err.message });
+    }
+  });
+
+  async function close() {
+    for (const res of streams) res.end();
+    const done = new Promise(resolve => server.close(resolve));
+    await engine.close();
+    await done;
+    db.close();
+    if (fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).token === info.token) fs.unlinkSync(file);
+  }
+  return { info, db, engine, close };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
+  serve().catch(err => { console.error(err.message); process.exitCode = 1; });
+}

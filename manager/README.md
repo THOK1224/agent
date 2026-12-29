@@ -1,6 +1,67 @@
-# Agent 公共资产管理工具
+# Agent-Hub 与公共资产管理工具
 
-集中管理本机 Antigravity、Codex、dsh 三套 harness 的公共 `rules`、`skills`、`mcp`、`plugins`。
+集中管理本机 **Antigravity、Codex、DSH** 三套 Harness 的公共 `rules`、`skills`、`mcp`、`plugins`，并提供跨 Harness 多 Agent 协作、群聊室、无超时审批与白色轻量 Web 控制台。
+
+## 快速开始
+
+- **环境要求**：Node.js 24+（可选在 `manager\.local.cmd` 中设置 `NODE_BIN`）。
+- **一键打开控制台**：双击桌面 `Agent-Hub` 快捷方式（或运行根目录 `Agent-Hub.vbs`），无黑窗静默拉起服务并在默认浏览器打开 `http://127.0.0.1:18421`。
+- **CLI 入口**：
+  - `.\agent-hub.cmd ui`：复用或启动本机服务并打开默认浏览器控制台。
+  - `.\agent-hub.cmd serve [--port N]`：前台启动守护进程（默认仅监听 `127.0.0.1:18421`）。
+  - `.\agent-hub.cmd shortcut`：在桌面与开始菜单重建 `Agent-Hub.lnk` 快捷方式。
+  - `.\agent-hub.cmd doctor`：检查 Clash 系统代理、端口连通性、本地回环与三家运行时路径。
+  - `.\agent-hub.cmd mcp --caller <antigravity|codex|dsh>`：以 stdio MCP 模式接入对应 Harness。
+- **注册到三家 Harness**：在 `registry.yaml` 中设置 `hub.enabled: true`（参考 `registry.example.yaml`），执行 `.\agent-hub.cmd sync --only mcp`。该操作会写入三家官方用户配置并生成 DSH 专用的 `bridge-acp` profile（复用 desktop 的模型登录态与 MCP），不影响软件安装目录。完成后在三家新开对话生效。
+
+## 控制台功能（7 个视图）
+
+1. **项目（默认首页）**：
+   - 左侧为项目与群聊会话树，支持新建项目（项目下拉或点击「浏览…」调起 Windows 原生文件夹选择框）、新建/重命名/删除会话，以及移除项目（**仅移除 Agent-Hub 内的项目与 `.agent-hub\brain` 群聊会话，不删本地文件夹或各 Harness 原生会话**）。
+   - 右侧为多 Agent 群聊窗：支持输入 `@codex` / `@antigravity` / `@dsh` 快捷切换对象，选择该工作区底层会话、模型、思考深度（联动下拉，保留自定义输入）、Codex Fast 开关、权限档位、允许写入与上下文模式；群内互调的协作消息与结果会经 SSE 实时汇流到同一群聊，并以品牌头像和 Markdown（含代码块一键复制）渲染。
+   - **可拖拽与最大化**：主导航栏与项目栏均支持鼠标拖拽调整宽度，拖窄到阈值以下自动关闭，可点击顶部侧边栏按钮恢复；会话窗右上角支持最大化/还原（快捷键 `Esc`）。
+2. **工作区与会话**：后台查看三家底层挂载会话、任务父子调用树、实时活动流、中途插话（Steer）、续聊、停止以及独立 Git worktree 补丁 Diff 预览与应用/丢弃。
+3. **待审批**：集中处理非完全放行操作（`allow_once` / `allow_always` / `deny`）。审批**永不自动超时**；支持未读红点、标题计数与可选浏览器桌面通知。Daemon 意外重启后保留待审批记录，恢复决定后原任务进入 `paused` 避免重复执行。
+4. **Swarm 并行**：一次并发派发多个跨 Harness 或同 Harness 子代理，附共享任务板与留言板；同一仓库同时有 ≥2 个可写 Worker 时自动强制各自独立 Git worktree。
+5. **权限策略**：支持顶层档位（`极速 fast` / `默认 default` / `严格 strict`）、按运行时与工作区覆写，以及 `file`、`command`、`mcp`、`network_handoff` 四类细粒度规则。
+6. **资产管理**：查看 Rules / Skills / MCP / Plugins 分配矩阵与能力目录，支持编辑并校验保存 `registry.yaml`、状态检查与一键同步。
+7. **网络与健康**：配置 Clash 代理模式（跟随系统 / 手动 / 直连）、三家独立分流（默认 Codex/Antigravity 走代理、DSH 直连）、`NO_PROXY` 附加列表、三家默认模型/思考深度/Codex Fast 与 `Doctor` 诊断。
+
+## 本地化数据与上下文管理
+
+所有运行时数据默认保存在 `<AGENT_ROOT>\.agent-hub\`（可通过 `AGENT_HUB_HOME` 覆写；`daemon.json` 含本机令牌，请勿分享，已加入 `.gitignore`）：
+
+```text
+.agent-hub\
+├── hub.db                  # SQLite 索引库（任务/会话/审批/Swarm/设置）
+├── settings.json           # 设置镜像
+├── projects.json           # 已登记项目与隐藏项
+├── daemon.json             # 运行中服务地址与令牌
+├── worktrees\              # 隔离 Git worktree
+└── brain\<room-id>\        # 每个群聊室一个目录
+    ├── meta.json           # 标题、工作区、各家游标与绑定 session_id
+    ├── messages.jsonl      # 结构化消息真源（并发安全追加）
+    ├── transcript.md       # 自动同步的纯可读 Markdown
+    └── artifacts\          # 长 Diff 或附件
+```
+
+群聊上下文支持三种模式：`智能增量`（默认，同一家连续聊不重复塞历史，跨家或有穿插发言时自动注入未读增量）、`近期全部`、`不携带`。所有模式都会附带 `transcript.md` 指针，供模型按需读取或调用 `room_read_history`。
+
+## MCP 工具速查（18 个）
+
+| 类别 | 工具 |
+| --- | --- |
+| 查询 | `peer_status`、`peer_models`、`peer_capabilities`、`workspace_sessions`、`room_read_history` |
+| 单任务 | `task_dispatch`、`task_wait`、`task_followup`、`task_steer`、`task_stop`、`task_apply`、`task_discard` |
+| 并行协作 | `swarm_launch`、`swarm_status`、`swarm_board_post`、`swarm_board_read`、`swarm_stop` |
+| 控制台 | `hub_open_ui` |
+
+## 离线验证
+
+在 `manager` 目录执行以下 PowerShell 命令：
+
+    $env:NODE_OPTIONS='--test-isolation=none'
+    node --test --disable-warning=ExperimentalWarning test/*.test.mjs
 
 ## 目录结构
 
