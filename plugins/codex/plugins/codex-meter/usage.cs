@@ -30,16 +30,18 @@ internal sealed class Session_t
 {
     internal string id, account, title;
     internal DateTime started, context_at, quota_at;
-    internal long used, capacity;
+    internal long used, capacity, input, cached, tokens, baseline, output, turn_output, completed_output, duration;
+    internal bool inherited, has_total, has_output, in_turn;
+    internal string segment, turn_id;
     internal Quota_t short_quota, weekly;
     internal bool background;
     internal long offset;
     internal DateTime modified;
 
-    internal double? remaining()
+    internal double? occupancy()
     {
         if (capacity <= 0) return null;
-        return 100.0 * (capacity - used) / capacity;
+        return 100.0 * used / capacity;
     }
 
     internal Session_t snapshot() { return (Session_t)MemberwiseClone(); }
@@ -60,15 +62,25 @@ internal sealed class Usage_reader_t
     {
         public string id { get; set; }
         public string creator_account_id { get; set; }
+        public string forked_from_id { get; set; }
+        public history_t history_base { get; set; }
+        public string turn_id { get; set; }
+        public long? duration_ms { get; set; }
         public object source { get; set; }
         public string type { get; set; }
         public info_t info { get; set; }
         public limits_t rate_limits { get; set; }
     }
+    private sealed class history_t
+    {
+        public string thread_id { get; set; }
+        public long end_byte_offset { get; set; }
+    }
     private sealed class info_t
     {
         public long? model_context_window { get; set; }
         public Dictionary<string, long?> last_token_usage { get; set; }
+        public Dictionary<string, long?> total_token_usage { get; set; }
     }
     private sealed class limits_t
     {
@@ -80,9 +92,11 @@ internal sealed class Usage_reader_t
     private readonly JavaScriptSerializer Json = new JavaScriptSerializer();
     private readonly Dictionary<string, Session_t> Cache = new Dictionary<string, Session_t>();
     private readonly string Home;
-    private const int TAIL_BYTES = 4 * 1024 * 1024;
+    private readonly Usage_ledger_t Ledger;
+    internal long? total { get { return Ledger.total; } }
+    internal bool saved { get { return Ledger.saved; } }
 
-    internal Usage_reader_t(string home) { Home = home; }
+    internal Usage_reader_t(string home) { Home = home; Ledger = new Usage_ledger_t(home); }
 
     /* =======================【第 2 层】内部解析与增量读取 ======================= */
     private record_t _parse(string line)
@@ -95,30 +109,70 @@ internal sealed class Usage_reader_t
         catch (OverflowException) { return null; }
     }
 
+    private static long? _count(Dictionary<string, long?> usage, string key)
+    {
+        long? value;
+        return usage != null && usage.TryGetValue(key, out value) && value >= 0 ? value : null;
+    }
+
+    private static void _usage(Session_t s, info_t info, DateTime time)
+    {
+        if (info == null) return;
+        var last = info.last_token_usage;
+        long? used = _count(last, "total_tokens");
+        if (info.model_context_window > 0 && used.HasValue)
+        {
+            s.capacity = info.model_context_window.Value;
+            s.used = Math.Min(s.capacity, used.Value);
+            s.context_at = time;
+        }
+        if (last != null)
+        {
+            s.input = _count(last, "input_tokens") ?? 0;
+            s.cached = _count(last, "cached_input_tokens") ?? -1;
+        }
+
+        // 分支和续写分段的首条累计值含父记录。只计入本段新增的用量。
+        var cumulative = _count(info.total_token_usage, "total_tokens");
+        if (cumulative > 0 && (!s.inherited || s.has_total || used.HasValue))
+        {
+            if (!s.has_total && s.inherited) s.baseline = Math.Max(0, cumulative.Value - used.Value);
+            s.tokens = Math.Max(s.tokens, cumulative.Value - s.baseline);
+            s.has_total = true;
+        }
+        var output = _count(info.total_token_usage, "output_tokens");
+        if (!output.HasValue) return;
+        // 同一累计值可在下一轮开始时重发，不能再加一次 last_token_usage。
+        long delta = s.has_output ? output.Value - s.output :
+            Math.Min(output.Value, _count(last, "output_tokens") ?? (s.inherited ? 0 : output.Value));
+        if (s.in_turn && delta > 0) s.turn_output += delta;
+        s.output = output.Value;
+        s.has_output = true;
+    }
+
     private void _update(Session_t s, string line)
     {
-        int prefix = Math.Min(240, line.Length);
-        if (line.IndexOf("\"event_msg\"", 0, prefix, StringComparison.Ordinal) < 0) return;
-        if (line.IndexOf("\"token_count\"", 0, prefix, StringComparison.Ordinal) < 0 &&
-            line.IndexOf("\"task_started\"", 0, prefix, StringComparison.Ordinal) < 0 &&
-            line.IndexOf("\"context_compacted\"", 0, prefix, StringComparison.Ordinal) < 0) return;
         var e = _parse(line);
         if (e == null || e.type != "event_msg" || e.payload == null || e.timestamp == default(DateTime)) return;
         var data = e.payload;
         var time = e.timestamp.ToUniversalTime();
-        if (data.type == "task_started") s.started = time;
+        if (data.type == "task_started")
+        {
+            s.started = time;
+            s.turn_id = data.turn_id;
+            s.in_turn = true;
+            s.turn_output = 0;
+        }
+        if (data.type == "task_complete" && s.in_turn && data.turn_id == s.turn_id)
+        {
+            s.in_turn = false;
+            s.completed_output = s.turn_output;
+            s.duration = data.duration_ms ?? 0;
+        }
         if (data.type == "context_compacted") s.capacity = 0;
         if (data.type != "token_count") return;
 
-        var info = data.info;
-        long? total;
-        if (info != null && info.model_context_window > 0 && info.last_token_usage != null &&
-            info.last_token_usage.TryGetValue("total_tokens", out total) && total >= 0)
-        {
-            s.capacity = info.model_context_window.Value;
-            s.used = Math.Min(s.capacity, total.Value);
-            s.context_at = time;
-        }
+        _usage(s, data.info, time);
 
         var limits = data.rate_limits;
         if (limits == null || (!String.IsNullOrEmpty(limits.limit_id) && limits.limit_id != "codex")) return;
@@ -136,6 +190,42 @@ internal sealed class Usage_reader_t
         return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
     }
 
+    // 固定本轮读取边界，写到一半的末行留到下轮。跳过大段工具输出和消息。
+    private void _read_events(FileStream stream, long end, Session_t s)
+    {
+        var block = new byte[65536];
+        using (var line = new MemoryStream())
+        {
+            bool skip = false;
+            while (stream.Position < end)
+            {
+                int length = stream.Read(block, 0, (int)Math.Min(block.Length, end - stream.Position));
+                if (length == 0) break;
+                for (int start = 0; start < length; )
+                {
+                    int next = Array.IndexOf(block, (byte)'\n', start, length - start);
+                    int count = (next < 0 ? length : next) - start;
+                    if (line.Length + count > 2097152) skip = true;
+                    if (!skip) line.Write(block, start, count);
+                    if (next < 0) break;
+                    if (!skip)
+                    {
+                        int size = (int)line.Length;
+                        var prefix = Encoding.UTF8.GetString(line.GetBuffer(), 0, Math.Min(size, 240));
+                        if (prefix.Contains("\"event_msg\"") && (prefix.Contains("\"token_count\"") ||
+                            prefix.Contains("\"task_started\"") || prefix.Contains("\"task_complete\"") ||
+                            prefix.Contains("\"context_compacted\"")))
+                            _update(s, size <= 240 ? prefix : Encoding.UTF8.GetString(line.GetBuffer(), 0, size));
+                    }
+                    start = next + 1;
+                    s.offset = stream.Position - length + start;
+                    line.SetLength(0);
+                    skip = false;
+                }
+            }
+        }
+    }
+
     private Session_t _read(FileInfo file)
     {
         Session_t s;
@@ -145,9 +235,6 @@ internal sealed class Usage_reader_t
         {
             long end = stream.Length;
             if (end == 0) return null;
-            // 写入中的末行等下次再读，防止半条 JSON 被跳过。
-            stream.Position = end - 1;
-            if (stream.ReadByte() != '\n') return s;
             if (s == null || end <= s.offset)
             {
                 stream.Position = 0;
@@ -156,19 +243,16 @@ internal sealed class Usage_reader_t
                     header = _parse(reader.ReadLine());
                 if (header == null || header.type != "session_meta" || header.payload == null ||
                     String.IsNullOrEmpty(header.payload.id)) return null;
+                var history = header.payload.history_base;
                 s = new Session_t { id = header.payload.id, account = header.payload.creator_account_id,
+                    inherited = history != null || !String.IsNullOrEmpty(header.payload.forked_from_id),
+                    segment = header.payload.id + (history == null ? "" : "/" + history.thread_id + "/" + history.end_byte_offset),
                     background = header.payload.source is IDictionary<string, object>,
                     started = header.timestamp.ToUniversalTime() };
             }
 
-            stream.Position = Math.Max(s.offset, end - TAIL_BYTES);
-            using (var reader = new StreamReader(stream, Encoding.UTF8, false, 32768, true))
-            {
-                if (stream.Position > s.offset) reader.ReadLine();
-                string line;
-                while ((line = reader.ReadLine()) != null) _update(s, line);
-            }
-            s.offset = end;
+            stream.Position = s.offset;
+            _read_events(stream, end, s);
             s.modified = file.LastWriteTimeUtc;
             Cache[file.FullName] = s;
             return s;
@@ -179,12 +263,10 @@ internal sealed class Usage_reader_t
     // 在后台线程轮询。自动选择最近发起任务的主会话，后台任务只能更新同账号额度。
     internal Session_t[] read(string[] selected = null)
     {
-        var folder = new DirectoryInfo(Path.Combine(Home, "sessions"));
-        if (!folder.Exists) return new Session_t[0];
-        var files = folder.EnumerateFiles("rollout-*.jsonl", SearchOption.AllDirectories)
-            .OrderByDescending(f => f.LastWriteTimeUtc)
-            .Where((f, i) => i < 64 || (selected != null && selected.Any(id =>
-                f.Name.EndsWith(id + ".jsonl", StringComparison.OrdinalIgnoreCase)))).ToArray();
+        var files = new[] { "sessions", "archived_sessions" }
+            .Select(name => new DirectoryInfo(Path.Combine(Home, name))).Where(folder => folder.Exists)
+            .SelectMany(folder => folder.EnumerateFiles("rollout-*.jsonl", SearchOption.AllDirectories))
+            .OrderByDescending(f => f.LastWriteTimeUtc).ToArray();
         var active = new HashSet<string>(files.Select(f => f.FullName));
         foreach (var path in Cache.Keys.Where(k => !active.Contains(k)).ToArray()) Cache.Remove(path);
         var all = new List<Session_t>();
@@ -198,7 +280,10 @@ internal sealed class Usage_reader_t
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
-        var result = all.Where(s => selected == null ? !s.background : selected.Contains(s.id)).OrderByDescending(s => s.started)
+        Ledger.update(all);
+        // 一个会话可能在多个文件中续写。界面只用最新分段，账本保留每段增量。
+        var result = all.Where(s => selected == null ? !s.background : selected.Contains(s.id))
+            .GroupBy(s => s.id).Select(group => group.First()).OrderByDescending(s => s.started)
             .ThenByDescending(s => s.context_at).ToArray();
         var names = new Dictionary<string, string>();
         if (selected == null) try

@@ -29,42 +29,82 @@ function install_panel() {
         return node;
     }
 
+    const labels = ["上下文占用", "5 小时剩余", "7 天剩余", "缓存命中率", "平均输出速度", "本机累计用量"];
+    const empty = ["暂无会话统计", "等待额度数据", "等待额度数据", "暂无缓存统计", "等待一轮对话完成", "暂无本地记录"]
+        .map(detail => ({ value: null, detail }));
+
     function _create() {
-        const panel = _element("details", "background:#fff;color:#556174;border:1px solid #e3e7ed;border-radius:12px;margin:4px 0 6px;padding:0 13px;font:12px/18px 'Microsoft YaHei UI',sans-serif;font-variant-numeric:tabular-nums;pointer-events:auto;flex:none;min-width:0;box-sizing:border-box;user-select:none");
+        const panel = _element("details", "background:#fff;color:#52545f;border:1px solid #e8e8ed;border-radius:12px;margin:4px 0 6px;padding:0 13px;font:14px/1.25 'Segoe UI','Microsoft YaHei UI',sans-serif;font-variant-numeric:tabular-nums;pointer-events:auto;flex:none;min-width:0;box-sizing:border-box;user-select:none");
         panel.dataset.codexUsagePanel = "1";
-        const summary = _element("summary", "display:flex;align-items:center;flex-wrap:wrap;gap:4px clamp(10px,2vw,24px);cursor:pointer;padding:6px 0;list-style:none");
-        const detail = _element("div", "border-top:1px solid #eef0f3;padding:6px 0");
-        summary.append(_element("span", "font-weight:600;color:#303846", "剩余"));
-        for (const label of ["上下文", "5 小时", "每周"]) {
-            const item = _element("span", "display:inline-flex;align-items:center;gap:5px;white-space:nowrap");
-            item.append(_element("i", "width:13px;height:13px;border-radius:50%"), label, _element("strong", "font-weight:600"));
-            summary.append(item);
-            const line = _element("div", "display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:2px 0");
-            line.append(label, _element("span", ""));
+        const summary = _element("summary", "display:flex;align-items:center;flex-wrap:wrap;gap:6px clamp(12px,2vw,24px);cursor:pointer;padding:7px 0;list-style:none");
+        const detail = _element("div", "border-top:1px solid #eeeef3;padding:6px 0;font-size:12px;line-height:1.6");
+        const group = "display:inline-flex;align-items:center;gap:6px;white-space:nowrap";
+        const ring = "display:inline-block;width:18px;height:18px;border-radius:50%;flex:none";
+        const quota = _element("span", group);
+        const times = _element("span", "display:grid;gap:1px;font-size:11px;line-height:1.08;color:#19191e");
+        const values = labels.map(() => _element("span", ""));
+        values[1].style.fontWeight = "650";
+        times.append(values[1], values[2]);
+        const week = _element("i", ring);
+        quota.append(week, times);
+        const context = _element("span", group + ";font-weight:650;color:#19191e");
+        const used = _element("i", ring);
+        context.append(used, values[0]);
+        const cache = _element("span", group);
+        cache.append(_element("span", "font-size:12px;color:#7053c6", "缓存"), values[3]);
+        const speed = _element("span", group);
+        speed.append(_element("span", "font:17px/1 'Segoe UI Symbol',sans-serif;color:#976aff", "✦"), values[4]);
+        const total = _element("span", group);
+        const bars = _element("span", "display:inline-flex;align-items:end;gap:3px;height:13px");
+        for (const h of [6, 12, 9]) bars.append(_element("i", "width:2px;border-radius:2px;background:#8f5aff;height:" + h + "px"));
+        total.append(bars, values[5]);
+        const toggle = _element("span", "margin-left:auto;color:#868694;font-size:11px", "▾");
+        summary.append(quota, context, cache, speed, total, toggle);
+        const lines = labels.map(label => {
+            const line = _element("div", "display:flex;justify-content:space-between;flex-wrap:wrap;gap:2px 12px;padding:2px 0");
+            const text = _element("span", "color:#363641");
+            line.append(label, text);
             detail.append(line);
-        }
-        const toggle = _element("span", "margin-left:auto;color:#637083;font-size:11px", "详情 ▾");
-        summary.append(toggle);
+            return text;
+        });
+        panel._meter = { values, lines, used, week, items: [context, values[1], values[2], cache, speed, total] };
         panel.append(summary, detail);
-        panel.addEventListener("toggle", () => { toggle.textContent = panel.open ? "收起 ▴" : "详情 ▾"; });
+        panel.addEventListener("toggle", () => { toggle.textContent = panel.open ? "▴" : "▾"; });
         return panel;
+    }
+
+    function _compact(value) {
+        if (value < 1000) return String(value);
+        const unit = Math.min(4, Math.floor(Math.log10(value) / 3));
+        return (value / 1000 ** unit).toFixed(1).replace(/\.0$/, "") + " KMBT"[unit];
     }
 
     function _paint(panel, rows) {
         const stamp = JSON.stringify(rows);
         if (stamp === panel._snapshot) return;
         panel._snapshot = stamp;
+        const { values, lines, used, week, items } = panel._meter;
         rows.forEach(({ value, detail }, i) => {
-            const item = panel.firstElementChild.children[i + 1];
-            const color = value == null ? "#667085" : value <= 10 ? "#ba3428" : value <= 20 ? "#a05b05" :
-                ["#087c68", "#2763b3", "#7547a6"][i];
-            item.firstElementChild.style.background = "radial-gradient(circle,#fff 43%,transparent 49%),conic-gradient(" +
-                color + " " + (value ?? 0) + "%,#e7ebf0 0)";
-            item.lastElementChild.style.color = color;
-            item.lastElementChild.textContent = value == null ? "—" : value > 0 && value < 1 ? "<1%" : Math.floor(value) + "%";
-            item.title = detail;
-            panel.lastElementChild.children[i].lastElementChild.textContent = detail;
+            let formatted = "—";
+            if (value != null) {
+                if (i === 5) formatted = _compact(value);
+                else if (i === 4) formatted = value.toFixed(1) + " tok/s";
+                else formatted = value > 0 && value < 1 ? "<1%" : Math.floor(value) + "%";
+            }
+            values[i].textContent = (i === 1 ? "5h " : i === 2 ? "7d " : "") + formatted;
+            items[i].title = labels[i] + " · " + detail;
+            items[i].setAttribute("aria-label", labels[i] + " " + formatted);
+            lines[i].textContent = formatted + " · " + detail;
+            if (i > 2) return;
+            const left = i === 0 ? 100 - value : value;
+            const warning = value == null ? "#9595a1" : left <= 10 ? "#be342b" : left <= 20 ? "#ad6004" : "";
+            values[i].style.color = warning;
+            if (i === 1) return;
+            const color = warning || (i === 0 ? "#1d1d20" : "#09b589");
+            (i === 0 ? used : week).style.background = "radial-gradient(circle,#fff 48%,transparent 52%),conic-gradient(" +
+                color + " " + (value ?? 0) + "%,#d3d3d6 0)";
         });
+        week.title = items[2].title;
     }
 
     function refresh_panel(data = {}) {
@@ -84,11 +124,12 @@ function install_panel() {
                 panel = _create();
                 box.prepend(panel);
             }
-            if (panel._id !== id || !panel._snapshot) {
+            if (data._total) panel._total = data._total;
+            if (panel._id !== id || !panel._snapshot || data._total) {
                 panel._id = id;
-                _paint(panel, ["暂无会话统计", "等待额度数据", "等待额度数据"].map(detail => ({ value: null, detail })));
+                const rows = id && data[id];
+                _paint(panel, rows || [...empty.slice(0, 5), panel._total || empty[5]]);
             }
-            if (id && data[id]) _paint(panel, data[id]);
         }
         return ids;
     }

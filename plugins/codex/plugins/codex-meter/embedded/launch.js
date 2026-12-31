@@ -35,10 +35,10 @@ function start_meter(testing = false, installed = null) {
             state.readAt = 0;
         }
         if (!Array.isArray(ids)) return;
-        const key = [...new Set(ids.filter(id => typeof id === "string" && /^[\da-f-]{36}$/i.test(id)))].join(",");
+        const key = [...new Set(ids.filter(id => typeof id === "string" && /^[\da-f-]{36}$/i.test(id)))].join(",") || "*";
         const changed = key !== state.key;
         state.key = key;
-        if (!key || (!changed && Date.now() - state.readAt < 1800)) return;
+        if (!changed && Date.now() - state.readAt < 1800) return;
         if (source.exitCode != null || !source.stdin.writable) throw new Error("统计进程已退出");
         const next = once(lines, "line");
         source.stdin.write(key + "\n");

@@ -9,5 +9,5 @@ if (process.platform !== "win32" || !fs.existsSync(compiler)) {
 }
 execFileSync(compiler,
     ["/nologo", "/codepage:65001", "/optimize+", "/r:System.Web.Extensions.dll", "/out:meter_source.exe",
-        path.join(__dirname, "..", "usage.cs"), "meter_source.cs"], { cwd: __dirname, stdio: "inherit" });
+        path.join(__dirname, "..", "usage.cs"), "usage_ledger.cs", "meter_source.cs"], { cwd: __dirname, stdio: "inherit" });
 console.log("Compiled meter_source.exe");
