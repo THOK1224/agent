@@ -61,7 +61,7 @@ test('UI 静态资源、MIME、模块引用、无外部依赖与 JS 语法', asy
     if (ext === '.html') {
       assert.match(body, /type="module" src="\/app.js"/);
       assert.match(body, /href="\/styles.css"/);
-      for (const page of ['projects', 'workspaces', 'approvals', 'swarms', 'permissions', 'assets', 'network']) {
+      for (const page of ['projects', 'workspaces', 'approvals', 'workflows', 'permissions', 'assets', 'network']) {
         assert.ok(body.includes('href="#' + page + '"'));
       }
     }
@@ -258,11 +258,10 @@ test('实际 ESM 六视图渲染、抽屉派发、审批计数与配置提交', 
   stream.dispatchEvent(new MessageEvent('approval.resolved', { data: JSON.stringify(pending) }));
   assert.equal(doc.title, 'Agent-Hub');
   assert.equal((await api('tasks'))[0].result, 'allow_once');
-  await go('swarms', '新建 Swarm');
-  await click(actions, '新建 Swarm');
-  await until(() => drawer.open && drawer.textContent.includes('Worker 2'));
-  await click(drawer, '添加 Worker');
-  assert.ok(drawer.textContent.includes('Worker 3'));
+  await go('workflows', '新建工作流');
+  await click(view, '新建工作流');
+  await until(() => drawer.open && drawer.textContent.includes('选择模板'));
+  drawer.close();
   await go('permissions', '工作区覆写');
   await go('permissions/file', '暂无规则');
   await go('assets', '能力目录');

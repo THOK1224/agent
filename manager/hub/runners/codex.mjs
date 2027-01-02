@@ -13,8 +13,36 @@ export function create_codex(options = {}) {
   const changes = new Map();
 
   async function _request(method, params) {
+    // 原生问卷决策（requestUserInput）转交 Agent-Hub 待审批队列
+    if (method === 'item/tool/requestUserInput') {
+      const questions = (params.questions || []).map(q => ({
+        id: q.id,
+        header: q.header,
+        question: q.question,
+        multi_select: false,
+        allow_other: Boolean(q.isOther),
+        options: (q.options || []).map(o => ({
+          label: o.label,
+          description: o.description || '',
+          recommended: /推荐|recommended/i.test(String(o.label || '')),
+        })),
+      }));
+      const reply = await options.ask_user?.({ title: 'Codex 请求你的决定', summary: questions[0]?.question || '请回答问题以继续', questions });
+      const answers = {};
+      if (reply?.decision === 'answered' && reply.answers) {
+        for (const q of questions) {
+          const val = reply.answers[q.id];
+          answers[q.id] = { answers: Array.isArray(val) ? val.map(String) : val != null ? [String(val)] : [] };
+        }
+      }
+      return { answers };
+    }
+
     let kind = 'mcp';
-    let target = params.server ? params.server + '/' + (params.tool || '*') : method;
+    const server = params.serverName || params.server;
+    const tool = params._meta?.tool_name || params.tool;
+    let target = server ? server + '/' + (tool || '*') : method;
+    let summary = params.reason || params.message || target;
     if (method.includes('commandExecution')) {
       kind = 'command';
       target = [params.command].flat().join(' ') || method;
@@ -33,12 +61,15 @@ export function create_codex(options = {}) {
       target = params.path || params.grantRoot || params.itemId || method;
     }
     const decision = await options.authorize?.({ kind, target, operation: kind === 'file' ? 'write' : undefined,
-      summary: params.reason || target, payload: params });
+      summary, payload: params });
     const allow = decision?.startsWith('allow_');
     if (method === 'item/permissions/requestApproval') {
       return { permissions: allow ? params.permissions : {}, scope: 'turn' };
     }
-    if (method === 'mcpServer/elicitation/request') return { action: allow ? 'accept' : 'decline', content: null };
+    if (method === 'mcpServer/elicitation/request') {
+      // 协议要求 mode=form 接受时返回对象 content，避免返回 null 导致 Codex 无法继续。
+      return { action: allow ? 'accept' : 'decline', content: allow ? {} : null };
+    }
     return { decision: allow ? 'accept' : 'decline' };
   }
 
@@ -103,6 +134,7 @@ export function create_codex(options = {}) {
     const params = { cwd, projectId: project_id, model: task.model || undefined, serviceTier: tier,
       sandbox: task.allow_edits ? 'workspace-write' : 'read-only',
       approvalPolicy: task.permission_preset === 'fast' ? 'never' : 'on-request' };
+    if (task.ephemeral_native) params.ephemeral = true;
     let result;
     if (task.external_session_id) {
       params.threadId = task.external_session_id;
@@ -116,7 +148,9 @@ export function create_codex(options = {}) {
     completion = Promise.withResolvers();
     delta = '';
     answer = '';
-    const start = await call('turn/start', { threadId: thread_id, input: [{ type: 'text', text: task.prompt }],
+    const prompt_text = task.ephemeral_native && task.context
+      ? `前置会话摘要\n${String(task.context).slice(-12000)}\n\n本轮请求\n${task.prompt}` : task.prompt;
+    const start = await call('turn/start', { threadId: thread_id, input: [{ type: 'text', text: prompt_text }],
       model: task.model || undefined, effort: task.effort || undefined, serviceTierForTurn: tier });
     turn_id = start.turn.id;
     const turn = await Promise.race([completion.promise, rpc.closed]);

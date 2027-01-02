@@ -20,6 +20,12 @@ import { create_dsh } from './runners/dsh.mjs';
 import { create_antigravity, project_id_for } from './runners/antigravity.mjs';
 import { list_projects, create_project, delete_project, create_room, list_rooms, get_room,
   update_room, delete_room } from './rooms.mjs';
+import { workflow_templates, list_workflows, get_workflow, create_workflow, save_workflow,
+  delete_workflow, list_workspace_assistant_rooms, create_workspace_assistant_room,
+  get_workspace_assistant_room, update_workspace_assistant_room, delete_workspace_assistant_room,
+  list_assistant_rooms, create_assistant_room, get_assistant_room,
+  update_assistant_room, delete_assistant_room, create_workflow_engine } from './workflows.mjs';
+import { list_cache, read_cache_item, delete_cache_item, clear_cache } from './cache.mjs';
 
 const MANAGER = path.resolve(import.meta.dirname, '..');
 const REGISTRY = path.resolve(MANAGER, '../registry.yaml');
@@ -233,7 +239,7 @@ function _static(res, pathname) {
 }
 
 /* === 【第 2 层】任务与配置路由区 === */
-function _routes({ db, registry, registry_path, info, engine, factories }) {
+function _routes({ db, registry, registry_path, info, engine, workflows, factories }) {
   const { permissions, swarm, settings, emit } = engine;
   const assets = path.resolve(registry_path) === REGISTRY ? MANAGER : path.dirname(registry_path);
   const backup_root = path.join(assets, '.backups');
@@ -295,8 +301,43 @@ function _routes({ db, registry, registry_path, info, engine, factories }) {
         const status = query.get('status') || 'pending';
         return db.approvals.list(status === 'all' ? {} : { status });
       }
+      case 'POST /api/approvals/questionnaire': {
+        const { approval, promise } = permissions.request_questionnaire({
+          task_id: data.task_id || null,
+          harness: data.harness || data.from_harness || 'codex',
+          cwd: data.cwd || '',
+          title: data.title || '用户决策问卷',
+          summary: data.summary || '',
+          questions: data.questions || [],
+        });
+        const wait_sec = Number(data.wait_seconds ?? 40);
+        if (wait_sec <= 0) return { approval, status: 'pending', ui_url: info.url + '/#approvals' };
+        let timer;
+        const reply = await Promise.race([
+          promise,
+          new Promise(resolve => { timer = setTimeout(() => resolve(null), Math.min(wait_sec, 45) * 1000); }),
+        ]);
+        clearTimeout(timer);
+        if (!reply) return { approval, status: 'pending', ui_url: info.url + '/#approvals' };
+        return { approval: db.approvals.get(approval.id), status: reply.decision, answers: reply.answers || {}, note: reply.note || '' };
+      }
+      case 'GET /api/assistant-rooms': return list_workspace_assistant_rooms(db.home, { cwd: query.get('cwd') || undefined });
+      case 'POST /api/assistant-rooms': {
+        const room = create_workspace_assistant_room(db.home, data);
+        emit('workflow.assistant.room', room);
+        return room;
+      }
       case 'GET /api/swarms': return swarm.list_swarms();
       case 'POST /api/swarms': return swarm.launch_swarm(data);
+      case 'GET /api/workflows': return list_workflows(db.home, { cwd: query.get('cwd') || undefined });
+      case 'GET /api/workflows/templates': return workflow_templates();
+      case 'POST /api/workflows': {
+        const wf = create_workflow(db.home, data);
+        emit('workflow.updated', wf);
+        return wf;
+      }
+      case 'GET /api/cache': return list_cache(db.home);
+      case 'DELETE /api/cache': return clear_cache(db.home, query.get('kind') || data.kind || undefined);
       case 'GET /api/settings': return settings();
       case 'PUT /api/settings': return _save_settings(data);
       case 'GET /api/permissions/rules': return permission_rules();
@@ -352,7 +393,79 @@ function _routes({ db, registry, registry_path, info, engine, factories }) {
         scopes: new Set(query.get('only')?.split(',') || ALL_SCOPES), harnesses: new Set(_targets(target)),
       });
     }
-    const [, , group, id, action, ...extra] = pathname.split('/');
+    const [, , group, id, action, sub_id, sub_action] = pathname.split('/');
+    if (group === 'cache') {
+      if (id && action && !sub_id && method === 'GET') {
+        return read_cache_item(db.home, id, action, { node_id: query.get('node_id') || undefined });
+      }
+      if (id && action && !sub_id && method === 'DELETE') {
+        return delete_cache_item(db.home, id, action);
+      }
+    }
+    if (group === 'assistant-rooms' && id) {
+      if (!action && method === 'GET') return get_workspace_assistant_room(db.home, id, { limit: Number(query.get('limit')) || undefined });
+      if (!action && method === 'PUT') {
+        const room = update_workspace_assistant_room(db.home, id, data);
+        emit('workflow.assistant.room', room);
+        return room;
+      }
+      if (!action && method === 'DELETE') {
+        const res = delete_workspace_assistant_room(db.home, id);
+        emit('workflow.assistant.room', { id, deleted: true });
+        return res;
+      }
+      if (action === 'messages' && method === 'POST') {
+        return workflows.send_workspace_assistant_message(id, data);
+      }
+    }
+    if (group === 'workflows' && id === 'runs' && action) {
+      if (!sub_id && method === 'GET') return workflows.get_run(action);
+      if (sub_id === 'stop' && !sub_action && method === 'POST') return workflows.stop_run(action);
+      if (sub_id === 'comm' && !sub_action && method === 'POST') return workflows.send_comm(action, data);
+      if (sub_id === 'nodes' && sub_action && method === 'POST') {
+        const [, , , , , , node_id, node_action] = pathname.split('/');
+        if (node_action === 'input') return workflows.node_input(action, node_id, data);
+        if (node_action === 'route') return workflows.select_route(action, node_id, data.next_nodes || data.targets);
+      }
+    }
+    if (group === 'workflows' && id && id !== 'templates' && id !== 'runs') {
+      if (!action && method === 'GET') return get_workflow(db.home, id);
+      if (!action && method === 'PUT') {
+        const wf = save_workflow(db.home, id, data);
+        emit('workflow.updated', wf);
+        return wf;
+      }
+      if (!action && method === 'DELETE') {
+        const res = delete_workflow(db.home, id);
+        emit('workflow.updated', { id, deleted: true });
+        return res;
+      }
+      if (action === 'run' && !sub_id && method === 'POST') return workflows.run_workflow(id, data);
+      if (action === 'runs' && !sub_id && method === 'GET') return workflows.list_runs(id);
+      if (action === 'assistant-rooms') {
+        if (!sub_id && method === 'GET') return list_assistant_rooms(db.home, id);
+        if (!sub_id && method === 'POST') {
+          const room = create_assistant_room(db.home, id, data);
+          emit('workflow.assistant.room', { ...room, workflow_id: id });
+          return room;
+        }
+        if (sub_id && !sub_action && method === 'GET') return get_assistant_room(db.home, id, sub_id, { limit: Number(query.get('limit')) || undefined });
+        if (sub_id && !sub_action && method === 'PUT') {
+          const room = update_assistant_room(db.home, id, sub_id, data);
+          emit('workflow.assistant.room', { ...room, workflow_id: id });
+          return room;
+        }
+        if (sub_id && !sub_action && method === 'DELETE') {
+          const res = delete_assistant_room(db.home, id, sub_id);
+          emit('workflow.assistant.room', { id: sub_id, workflow_id: id, deleted: true });
+          return res;
+        }
+        if (sub_id && sub_action === 'messages' && method === 'POST') {
+          return workflows.send_assistant_message(id, sub_id, data);
+        }
+      }
+    }
+    const extra = pathname.split('/').slice(5);
     if (id && !extra.length) {
       if (group === 'tasks') {
         if (method === 'GET' && !action) {
@@ -362,7 +475,8 @@ function _routes({ db, registry, registry_path, info, engine, factories }) {
         }
         if (method === 'POST') {
           switch (action) {
-            case 'wait': return engine.wait(id, data.wait_seconds);
+            case 'wait': return engine.wait(id, data.wait_seconds, { wait_for_approval: Boolean(data.wait_for_approval) });
+            case 'resume': return engine.resume_paused(id, data.note || data.prompt || '');
             case 'followup': {
               const task = engine.followup(id, data);
               return data.wait_seconds ? engine.wait(task.id, data.wait_seconds) : task;
@@ -375,7 +489,16 @@ function _routes({ db, registry, registry_path, info, engine, factories }) {
         }
       }
       if (group === 'approvals' && action === 'resolve' && method === 'POST') {
-        return permissions.resolve_approval(id, data.decision);
+        const resolved = permissions.resolve_approval(id, data.decision,
+          data.decision === 'answered' ? { answers: data.answers || {}, note: data.note || '' } : null);
+        if (data.auto_resume && resolved.task_id) {
+          const task = db.tasks.get(resolved.task_id);
+          if (task?.status === 'paused') {
+            try { return { ...resolved, resumed_task: engine.resume_paused(task.id, data.note || '') }; }
+            catch { /* 续跑条件不满足时仍返回已解决的审批 */ }
+          }
+        }
+        return resolved;
       }
       if (group === 'projects' && !action && method === 'DELETE') {
         const res = delete_project(db.home, id, { cwd: query.get('cwd') || data.cwd || undefined, registry, db });
@@ -434,6 +557,7 @@ export async function serve(options = {}) {
   const file = path.join(home, 'daemon.json');
   let db;
   let engine;
+  let workflows;
   try {
     if (fs.existsSync(file)) {
       const previous = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -452,12 +576,14 @@ export async function serve(options = {}) {
     try { fs.linkSync(temp, file); }
     finally { fs.unlinkSync(temp); }
     engine = create_engine(db, registry, info.url, options.factories);
+    workflows = create_workflow_engine(db, engine);
   } catch (err) {
+    workflows?.close();
     db?.close();
     server.close();
     throw err;
   }
-  const route = _routes({ db, registry, registry_path, info, engine, factories: options.factories });
+  const route = _routes({ db, registry, registry_path, info, engine, workflows, factories: options.factories });
   const streams = new Set();
   engine.events.on('event', (type, row) => {
     for (const res of streams) res.write('event: ' + type + '\ndata: ' + JSON.stringify(row) + '\n\n');
@@ -491,13 +617,15 @@ export async function serve(options = {}) {
 
   async function close() {
     for (const res of streams) res.end();
+    streams.clear();
     const done = new Promise(resolve => server.close(resolve));
+    workflows?.close();
     await engine.close();
     await done;
     db.close();
     if (fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).token === info.token) fs.unlinkSync(file);
   }
-  return { info, db, engine, close };
+  return { info, db, engine, workflows, close };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {

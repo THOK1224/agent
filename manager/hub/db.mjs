@@ -37,7 +37,7 @@ function _write_settings_mirror(sql, home) {
 const SCHEMA = {
   tasks: "parent_task_id, root_task_id, swarm_id, room_id, from_harness, to_harness, cwd, title, prompt, allow_edits INTEGER DEFAULT 0, isolate INTEGER DEFAULT 0, model, effort, fast_mode INTEGER, permission_preset, call_chain_json, status TEXT DEFAULT 'queued' CHECK(status IN ('queued','running','waiting_approval','paused','done','failed','cancelled')), external_session_id, backend, worktree_path, worktree_branch, diff_summary, result, error, steps INTEGER DEFAULT 0, last_activity, meta_json, created_at, updated_at",
   sessions: 'harness, cwd, project_id, external_id, title, last_task_id, updated_at, UNIQUE(harness, external_id)',
-  approvals: "task_id REFERENCES tasks(id), harness, kind CHECK(kind IN ('file','command','mcp','network_handoff')), target, summary, payload_json, rule_suggestion_json, status TEXT DEFAULT 'pending' CHECK(status IN ('pending','resolved','cancelled')), decision, decided_at, created_at",
+  approvals: "task_id REFERENCES tasks(id), harness, kind CHECK(kind IN ('file','command','mcp','network_handoff','questionnaire')), target, summary, payload_json, rule_suggestion_json, response_json, status TEXT DEFAULT 'pending' CHECK(status IN ('pending','resolved','cancelled')), decision, decided_at, created_at",
   swarms: 'title, cwd, status, created_by, meta_json, created_at, updated_at',
   swarm_messages: 'swarm_id REFERENCES swarms(id), sender, role, content, task_id, created_at',
   task_events: 'task_id REFERENCES tasks(id), type, message, payload_json, created_at',
@@ -112,6 +112,25 @@ export function open_db(home = data_dir()) {
     sql.exec('ALTER TABLE tasks ADD COLUMN room_id TEXT');
     // 刷新 tasks 列缓存
     tables.tasks = _table(sql, 'tasks', SCHEMA.tasks);
+  }
+  const approval_sql = sql.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='approvals'").get()?.sql || '';
+  if (!approval_sql.includes("'questionnaire'") || !approval_sql.includes('response_json')) {
+    sql.exec('PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE;');
+    try {
+      sql.exec('CREATE TABLE approvals_new (id TEXT PRIMARY KEY, ' + SCHEMA.approvals + ')');
+      const old_cols = new Set(sql.prepare('PRAGMA table_info(approvals)').all().map(c => c.name));
+      const copy_cols = ['id', 'task_id', 'harness', 'kind', 'target', 'summary', 'payload_json', 'rule_suggestion_json',
+        'status', 'decision', 'decided_at', 'created_at'].filter(c => old_cols.has(c));
+      const col_list = copy_cols.join(',');
+      sql.exec(`INSERT INTO approvals_new(${col_list}) SELECT ${col_list} FROM approvals`);
+      sql.exec('DROP TABLE approvals; ALTER TABLE approvals_new RENAME TO approvals; COMMIT;');
+    } catch (err) {
+      sql.exec('ROLLBACK;');
+      throw err;
+    } finally {
+      sql.exec('PRAGMA foreign_keys=ON;');
+    }
+    tables.approvals = _table(sql, 'approvals', SCHEMA.approvals);
   }
   sql.exec('CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value_json TEXT, updated_at TEXT);' +
     'CREATE INDEX IF NOT EXISTS pending ON approvals(task_id,status);' +

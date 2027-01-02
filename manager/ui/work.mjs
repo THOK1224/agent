@@ -311,27 +311,105 @@ export function approvals(signal) {
     localStorage.setItem('hub-notifications', String(check.checked));
   }, check);
   actions.append(notifications);
+  function _questionnaire_card(row, task) {
+    const questions = row.payload_json?.questions || [];
+    const answers = {};
+    const blocks = questions.map(q => {
+      const opts = el('div', 'q-opts');
+      for (const opt of q.options || []) {
+        const ctrl = el('input', {
+          type: q.multi_select ? 'checkbox' : 'radio',
+          name: 'q-' + row.id + '-' + q.id,
+          value: opt.label,
+          checked: Boolean(opt.recommended),
+        });
+        if (opt.recommended) {
+          answers[q.id] = q.multi_select ? [...(answers[q.id] || []), opt.label] : opt.label;
+        }
+        ctrl.onchange = () => {
+          if (q.multi_select) {
+            const set = new Set(Array.isArray(answers[q.id]) ? answers[q.id] : []);
+            if (ctrl.checked) set.add(opt.label);
+            else set.delete(opt.label);
+            answers[q.id] = [...set];
+          } else {
+            answers[q.id] = opt.label;
+          }
+        };
+        opts.append(el('label', 'q-opt',
+          ctrl,
+          el('div', 'grow',
+            el('div', 'flex', el('strong', '', opt.label), opt.recommended && el('span', 'q-rec', '推荐')),
+            opt.description && small(opt.description))));
+      }
+      return el('div', 'q-block', el('strong', '', `${q.header ? q.header + ' · ' : ''}${q.question}`), opts);
+    });
+    const extra_note = input('可选：补充说明或自定义决定…', '', false);
+    const cmds = flex(
+      button('提交决定并继续', async () => {
+        await api('approvals/' + row.id + '/resolve', 'POST', {
+          decision: 'answered', answers, note: extra_note.value.trim(), auto_resume: true,
+        });
+        State.approvals = await api('approvals');
+        refresh('approval.resolved');
+        note('已提交决定，模型正在继续执行');
+      }, 'primary'),
+      button('跳过 / 取消', async () => {
+        await api('approvals/' + row.id + '/resolve', 'POST', { decision: 'deny' });
+        State.approvals = await api('approvals');
+        refresh('approval.resolved');
+        note('已取消本次问卷');
+      }, 'danger'),
+    );
+    return card(
+      split(flex(brand(row.harness), el('span', 'pill q-pill', '决策问卷')), small(time(row.created_at))),
+      task && button(title_of(task), () => _detail(row.task_id), 'link'),
+      heading(row.payload_json?.title || row.summary),
+      ...blocks,
+      extra_note,
+      split(small('永不自动超时 · 提交后模型自动继续'), cmds),
+    );
+  }
+
   function draw() {
     const cards = State.approvals.map(row => {
       const task = State.tasks.find(t => t.id === row.task_id);
+      if (row.kind === 'questionnaire') return _questionnaire_card(row, task);
       const cmds = flex();
-      for (const [decision, title, style] of [['allow_once', '本次允许', 'primary'],
-        ['allow_always', '加入白名单并允许', ''], ['deny', '拒绝', 'danger']]) {
+      for (const [decision, title, style] of [
+        ['allow_once', '本次允许', 'primary'],
+        ['allow_task', '本任务后续全部允许', ''],
+        ['allow_always', '加入白名单并允许', ''],
+        ['deny', '拒绝', 'danger'],
+      ]) {
         cmds.append(button(title, async () => {
           if (decision === 'allow_always' && !confirm('将此目标加入当前工作区和运行时的白名单？')) return;
-          await api('approvals/' + row.id + '/resolve', 'POST', { decision });
+          const res = await api('approvals/' + row.id + '/resolve', 'POST', { decision, auto_resume: true });
           State.approvals = await api('approvals');
           refresh('approval.resolved');
-          note('已处理审批');
+          note(res?.resumed_task ? '已允许并自动续跑原任务' : decision === 'deny' ? '已拒绝，结果已回传模型' : '已允许，模型正在继续执行');
         }, style));
       }
       return card(split(flex(brand(row.harness), el('span', 'pill', row.kind)), small(time(row.created_at))),
-        button(task ? title_of(task) : row.task_id, () => _detail(row.task_id), 'link'), small(task?.cwd),
+        task && button(title_of(task), () => _detail(row.task_id), 'link'), small(task?.cwd),
         heading(row.summary), el('pre', '', row.target),
         el('details', '', el('summary', '', '完整参数与授权范围'), el('pre', '', json(row.payload_json)),
-          el('pre', '', json(row.rule_suggestion_json))), split(small('永不自动超时'), cmds));
+          el('pre', '', json(row.rule_suggestion_json))),
+        split(small('永不自动超时 · 审批后自动继续'), cmds));
     });
-    view.replaceChildren(...(cards.length ? cards : [empty('暂无待审批请求', '收到新的请求后，待审批数量会自动更新。', 'check')]));
+    const paused = State.tasks.filter(t => t.status === 'paused' && t.external_session_id).slice(0, 5);
+    const paused_cards = paused.map(t => card(
+      split(flex(brand(t.to_harness), badge('paused')), small(time(t.updated_at))),
+      button(title_of(t), () => _detail(t.id), 'link'),
+      small(t.error || '因服务重启暂停，点击可带着上下文继续执行'),
+      flex(button('立即续跑任务', async () => {
+        const next = await api('tasks/' + encodeURIComponent(t.id) + '/resume', 'POST', {});
+        note('已续跑任务');
+        _detail(next.id);
+      }, 'primary')),
+    ));
+    const all = [...cards, ...paused_cards];
+    view.replaceChildren(...(all.length ? all : [empty('暂无待审批请求', '收到新的请求或决策问卷后，数量会自动更新。', 'check')]));
   }
   document.addEventListener('hub', ({ detail }) => {
     if (detail.kind.startsWith('approval.') || detail.kind === 'snapshot') draw();

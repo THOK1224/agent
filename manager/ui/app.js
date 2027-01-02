@@ -1,6 +1,7 @@
 /** 控制台入口。重连时重新拉取快照和令牌，实时更新不重建已打开的表单。 */
 import { State, api, run, view, actions, drawer, refresh, button, note, empty, ensure_models } from './common.mjs';
 import { projects_view } from './projects.mjs';
+import { workflows_view } from './workflows.mjs';
 import { workspaces, approvals, swarms, update_detail, open_task_detail } from './work.mjs';
 import { permissions, assets, network } from './settings.mjs';
 
@@ -100,6 +101,8 @@ const PAGES = {
     projects_view(sig, sec, { open_task: open_task_detail, toggle_nav: _toggle_nav, set_max: _set_max, is_max: () => Maximized })],
   workspaces: ['工作区与会话', '按项目管理会话，跟踪跨端任务进度。', workspaces],
   approvals: ['待审批', '任务会等待你的决定，审批永不自动超时。', approvals],
+  workflows: ['工作流', '搭非单线程协作画布，支持节点间双向通信与打断重规划。', (sig, sec) =>
+    workflows_view(sig, sec, { toggle_nav: _toggle_nav })],
   swarms: ['Swarm 并行', '分配并行任务，通过共享留言板协调进度。', swarms],
   permissions: ['权限策略', '设置默认权限，并为特定操作添加例外规则。', permissions],
   assets: ['资产管理', '查看各运行时的公共资产，检查配置与清单是否一致。', assets],
@@ -113,14 +116,17 @@ let Connected = false;
 const Link = document.querySelector('#connection');
 
 function _route() {
-  const [page, section] = location.hash.slice(1).split('/');
+  const [raw_page, section] = location.hash.slice(1).split('/');
+  const page = raw_page === 'swarms' ? 'workflows' : raw_page;
   State.active = Object.hasOwn(PAGES, page) ? page : 'projects';
   const [title, subtitle, render] = PAGES[State.active];
   Page?.abort();
   Page = new AbortController();
   if (drawer.open) drawer.close();
   const is_projects = State.active === 'projects';
+  const is_workflows = State.active === 'workflows';
   document.body.classList.toggle('is-projects', is_projects);
+  document.body.classList.toggle('is-workflows', is_workflows);
   if (!is_projects && Maximized) _set_max(false);
   document.querySelector('h1').textContent = title;
   document.querySelector('#intro').textContent = subtitle;
@@ -233,7 +239,8 @@ async function _start() {
     };
     stream.onerror = () => _connection(false);
     for (const kind of ['task.updated', 'task.event', 'approval.created', 'approval.resolved',
-      'swarm.updated', 'swarm.message', 'settings.updated', 'room.message', 'room.updated']) {
+      'swarm.updated', 'swarm.message', 'settings.updated', 'room.message', 'room.updated',
+      'workflow.updated', 'workflow.run', 'workflow.comm', 'workflow.assistant.message', 'workflow.assistant.room']) {
       stream.addEventListener(kind, event => loading ? queue.push(event) : _event(event));
     }
     window.addEventListener('hashchange', _route);

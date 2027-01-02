@@ -15,6 +15,10 @@ export function runner_env(harness, options) {
     const chain = Array.isArray(options.task.call_chain_json) ? JSON.stringify(options.task.call_chain_json) : options.task.call_chain_json || '[]';
     env.AGENT_HUB_CALL_CHAIN = chain;
     if (options.task.room_id) env.AGENT_HUB_ROOM_ID = options.task.room_id;
+    const meta = options.task.meta_json || {};
+    if (meta.workflow_id) env.AGENT_HUB_WORKFLOW_ID = meta.workflow_id;
+    if (meta.workflow_run_id) env.AGENT_HUB_WORKFLOW_RUN_ID = meta.workflow_run_id;
+    if (meta.workflow_node_id) env.AGENT_HUB_WORKFLOW_NODE_ID = meta.workflow_node_id;
   }
   return env;
 }

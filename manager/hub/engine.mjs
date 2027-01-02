@@ -10,6 +10,7 @@ import { create_codex } from './runners/codex.mjs';
 import { create_dsh } from './runners/dsh.mjs';
 import { create_antigravity } from './runners/antigravity.mjs';
 import { append_message, build_room_context, mark_room_seen } from './rooms.mjs';
+import { save_mcp_task_cache } from './cache.mjs';
 
 const RUNNERS = { codex: create_codex, dsh: create_dsh, antigravity: create_antigravity };
 const FINISHED = ['done', 'failed', 'cancelled'];
@@ -71,26 +72,38 @@ export function create_engine(db, registry, url, factories = {}) {
   function dispatch(input, previous) {
     const { next, parent, preset } = validate(input);
     const id = randomUUID();
-    const { target, cwd, title, prompt, swarm_id, from_harness, room_id } = input;
+    const { target, cwd, title, prompt, swarm_id, from_harness, room_id, room_base_dir } = input;
     const context_mode = input.context_mode || 'smart';
+    const is_assistant_room = Boolean(room_base_dir);
+    const ephemeral_native = input.ephemeral_native !== undefined
+      ? Boolean(input.ephemeral_native)
+      : Boolean(from_harness && !room_id && input.keep_native_session !== true);
     const defaults = settings().defaults?.[target] || {};
     let exclude_seq = null;
     if (room_id && !previous) {
       const msg_data = from_harness
         ? { role: 'handoff', from_harness, target, content: prompt, status: 'running' }
         : { role: 'user', target, content: prompt, status: 'done' };
-      const appended = append_message(db.home, room_id, msg_data);
+      const appended = append_message(db.home, room_id, msg_data, { base_dir: room_base_dir });
       exclude_seq = appended.message.seq;
-      emit('room.message', appended.message);
-      emit('room.updated', appended.meta);
+      if (is_assistant_room) {
+        emit('workflow.assistant.message', { ...appended.message, workflow_id: input.workflow_id || null });
+        emit('workflow.assistant.room', { ...appended.meta, workflow_id: input.workflow_id || null });
+      } else {
+        emit('room.message', appended.message);
+        emit('room.updated', appended.meta);
+      }
     }
     const room_ctx = room_id
       ? build_room_context(db.home, room_id, target, {
           mode: context_mode,
           has_session: Boolean(input.external_session_id),
           exclude_seq,
+          base_dir: room_base_dir,
         })
       : { prefix: '', latest_seq: 0 };
+    const ctx_prefix = [input.system_prefix, room_ctx.prefix].filter(Boolean).join('\n\n');
+    const exec_prompt = ctx_prefix ? `${ctx_prefix}\n\n${prompt}` : undefined;
     const row = { id, parent_task_id: previous?.id || parent?.id,
       root_task_id: previous?.root_task_id || parent?.root_task_id || id, swarm_id, room_id: room_id || null, from_harness,
       to_harness: target, cwd: path.resolve(cwd), title, prompt, allow_edits: input.allow_edits === true,
@@ -99,7 +112,13 @@ export function create_engine(db, registry, url, factories = {}) {
       call_chain_json: next, external_session_id: input.external_session_id,
       meta_json: { round: (previous?.meta_json.round || 0) + 1,
         context_mode,
-        room_exec_prompt: room_ctx.prefix ? `${room_ctx.prefix}\n\n${prompt}` : undefined,
+        ephemeral_native,
+        keep_native_session: input.keep_native_session === true,
+        room_base_dir: room_base_dir || undefined,
+        workflow_id: input.workflow_id || undefined,
+        workflow_run_id: input.workflow_run_id || undefined,
+        workflow_node_id: input.workflow_node_id || undefined,
+        room_exec_prompt: exec_prompt,
         room_cursor_seq: room_ctx.latest_seq || 0,
         cross_workspace: previous?.meta_json.cross_workspace ?? Boolean(parent && path.relative(parent.cwd, cwd)) } };
     // 隔离续聊沿用同一个工作树，只有最新一轮能应用或丢弃补丁。
@@ -126,11 +145,15 @@ export function create_engine(db, registry, url, factories = {}) {
   function followup(id, input) {
     const task = get(id);
     if (!input.prompt?.trim()) throw new Error('缺少续聊内容');
-    if (![...FINISHED, 'paused'].includes(task.status) || !task.external_session_id || active.has(id)) throw new Error('当前任务不可续聊');
+    if (![...FINISHED, 'paused'].includes(task.status) || active.has(id)) throw new Error('当前任务不可续聊');
+    const was_ephemeral = Boolean(task.meta_json?.ephemeral_native);
+    if (!was_ephemeral && !task.external_session_id) throw new Error('当前任务不可续聊');
     if (task.meta_json.round >= (registry.hub?.max_rounds ?? 8)) throw new Error('达到续聊轮数上限');
     if (task.meta_json.continued_by) throw new Error('请从最新的隔离任务续聊 ' + task.meta_json.continued_by);
     return dispatch({ ...task, ...input, target: task.to_harness, cwd: task.cwd, from_harness: task.from_harness,
-      parent_task_id: undefined, call_chain: task.call_chain_json.slice(0, -1), external_session_id: task.external_session_id,
+      parent_task_id: undefined, call_chain: task.call_chain_json.slice(0, -1),
+      external_session_id: was_ephemeral ? undefined : task.external_session_id,
+      ephemeral_native: was_ephemeral ? true : undefined,
       context: task.prompt + '\n' + (task.result || '') }, task);
   }
 
@@ -166,21 +189,33 @@ export function create_engine(db, registry, url, factories = {}) {
         if (signal.aborted) return;
         const event = db.task_events.create({ task_id: id, type, payload_json: payload });
         emit('task.event', event);
+        input.on_node_event?.(event);
         if (type === 'item/completed' || type === 'session/update') _update(id, { steps: get(id).steps + 1 });
       }
+      const ask_user = request => {
+        if (signal.aborted) return Promise.resolve({ decision: 'cancelled', answers: {}, note: '' });
+        const { promise } = permissions.request_questionnaire({ ...request, task_id: id, harness, cwd });
+        return promise;
+      };
       const factory = factories[harness] || RUNNERS[harness];
       control.runner = factory({ registry, settings: settings(), cwd: task.meta_json.run_cwd || cwd, task,
-        authorize, on_event, on_session, signal });
+        authorize, ask_user, on_event, on_session, signal });
       const runner_prompt = task.meta_json?.room_exec_prompt || task.prompt;
-      const response = await control.runner.run({ ...task, prompt: runner_prompt, fork: input.fork, context: input.context,
+      const response = await control.runner.run({ ...task, prompt: runner_prompt,
+        ephemeral_native: Boolean(task.meta_json?.ephemeral_native), fork: input.fork, context: input.context,
         expected_updated_at: input.expected_updated_at });
       signal.throwIfAborted();
       if (response.external_session_id !== get(id).external_session_id) on_session(response.external_session_id, response.project_id);
       const summary = task.isolate ? worktree_diff(task).summary : null;
       const finished = _update(id, { status: 'done', result: response.result, backend: response.backend, diff_summary: summary,
         meta_json: { ...task.meta_json, ...response.metadata } });
+      if (task.meta_json?.ephemeral_native && !task.meta_json?.workflow_run_id) {
+        try { save_mcp_task_cache(db.home, finished, db.task_events.list({ task_id: id })); }
+        catch { /* 缓存写入失败不影响主任务结果 */ }
+      }
       if (task.room_id) {
         try {
+          const room_base_dir = task.meta_json?.room_base_dir;
           const duration_ms = Math.max(0, Date.now() - Date.parse(task.created_at));
           const appended = append_message(db.home, task.room_id, {
             role: 'assistant',
@@ -194,19 +229,29 @@ export function create_engine(db, registry, url, factories = {}) {
             status: 'done',
             content: response.result || '',
             duration_ms,
-          });
+          }, { base_dir: room_base_dir });
           const seen_meta = mark_room_seen(db.home, task.room_id, harness, appended.message.seq,
-            response.external_session_id || task.external_session_id || null);
-          emit('room.message', appended.message);
-          emit('room.updated', seen_meta || appended.meta);
+            response.external_session_id || task.external_session_id || null, { base_dir: room_base_dir });
+          if (room_base_dir) {
+            emit('workflow.assistant.message', { ...appended.message, workflow_id: task.meta_json?.workflow_id || null });
+            emit('workflow.assistant.room', { ...(seen_meta || appended.meta), workflow_id: task.meta_json?.workflow_id || null });
+          } else {
+            emit('room.message', appended.message);
+            emit('room.updated', seen_meta || appended.meta);
+          }
         } catch { /* 群聊记录写入异常不影响主任务状态 */ }
       }
       void finished;
     } catch (err) {
       if (!signal.aborted) {
-        _update(id, { status: 'failed', error: err.message });
+        const failed = _update(id, { status: 'failed', error: err.message });
+        if (task.meta_json?.ephemeral_native && !task.meta_json?.workflow_run_id) {
+          try { save_mcp_task_cache(db.home, failed, db.task_events.list({ task_id: id })); }
+          catch { /* 忽略 */ }
+        }
         if (task.room_id) {
           try {
+            const room_base_dir = task.meta_json?.room_base_dir;
             const appended = append_message(db.home, task.room_id, {
               role: 'assistant',
               harness,
@@ -220,9 +265,14 @@ export function create_engine(db, registry, url, factories = {}) {
               content: '',
               error: err.message,
               duration_ms: Math.max(0, Date.now() - Date.parse(task.created_at)),
-            });
-            emit('room.message', appended.message);
-            emit('room.updated', appended.meta);
+            }, { base_dir: room_base_dir });
+            if (room_base_dir) {
+              emit('workflow.assistant.message', { ...appended.message, workflow_id: task.meta_json?.workflow_id || null });
+              emit('workflow.assistant.room', { ...appended.meta, workflow_id: task.meta_json?.workflow_id || null });
+            } else {
+              emit('room.message', appended.message);
+              emit('room.updated', appended.meta);
+            }
           } catch { /* 忽略 */ }
         }
       }
@@ -263,8 +313,16 @@ export function create_engine(db, registry, url, factories = {}) {
     return _update(id, { worktree_path: null, worktree_branch: null, meta_json: { ...task.meta_json, action } });
   }
 
-  async function wait(id, seconds = 20) {
-    const ready = row => FINISHED.includes(row.status) || ['waiting_approval', 'paused'].includes(row.status);
+  function resume_paused(id, note = '') {
+    const task = get(id);
+    const prompt = note?.trim()
+      ? `审批/决策已完成：${note.trim()}。请据此继续执行未完成的任务。`
+      : '审批已通过，请继续执行此前暂停的任务。';
+    return followup(id, { prompt });
+  }
+
+  async function wait(id, seconds = 20, { wait_for_approval = false } = {}) {
+    const ready = row => FINISHED.includes(row.status) || row.status === 'paused' || (!wait_for_approval && row.status === 'waiting_approval');
     if (!ready(get(id)) && seconds > 0) {
       await new Promise(resolve => {
         const finish = () => {
@@ -290,5 +348,5 @@ export function create_engine(db, registry, url, factories = {}) {
     await Promise.allSettled(controls.map(c => c.promise));
   }
 
-  return { dispatch, followup, stop, steer, wait, patch, get, events, emit, permissions, swarm, settings, close };
+  return { dispatch, followup, resume_paused, stop, steer, wait, patch, get, events, emit, permissions, swarm, settings, close };
 }

@@ -5,6 +5,23 @@ import os from 'node:os';
 import { runtime_bins } from '../network.mjs';
 import { CLIENT, open_rpc } from './rpc.mjs';
 
+function _cleanup_dsh_session(home, session_id) {
+  if (!/^[\w-]+$/.test(String(session_id || ''))) return;
+  const root = path.join(home, 'sessions');
+  if (!fs.existsSync(root)) return;
+  for (const dir_name of fs.readdirSync(root)) {
+    const sub = path.join(root, dir_name);
+    try {
+      if (!fs.statSync(sub).isDirectory()) continue;
+      for (const file of fs.readdirSync(sub)) {
+        if (file.startsWith(session_id)) {
+          fs.rmSync(path.join(sub, file), { recursive: true, force: true });
+        }
+      }
+    } catch { /* 清理失败不影响主结果 */ }
+  }
+}
+
 export function create_dsh(options = {}) {
   const cfg = options.registry?.harnesses?.dsh || {};
   const home = options.home || cfg.home || path.join(os.homedir(), '.dsh');
@@ -56,10 +73,16 @@ export function create_dsh(options = {}) {
       if (value) await call('session/set_config_option', { sessionId: session_id, configId, value });
     }
     text = '';
-    const reply = await call('session/prompt', { sessionId: session_id, prompt: [{ type: 'text', text: task.prompt }] });
-    await call('session/close', { sessionId: session_id });
-    return { result: text || reply.text || '', external_session_id: session_id, backend: profile,
-      metadata: { stop_reason: reply.stopReason } };
+    try {
+      const prompt_text = task.ephemeral_native && task.context
+        ? `前置会话摘要\n${String(task.context).slice(-12000)}\n\n本轮请求\n${task.prompt}` : task.prompt;
+      const reply = await call('session/prompt', { sessionId: session_id, prompt: [{ type: 'text', text: prompt_text }] });
+      await call('session/close', { sessionId: session_id }).catch(() => {});
+      return { result: text || reply.text || '', external_session_id: session_id, backend: profile,
+        metadata: { stop_reason: reply.stopReason, ephemeral_native: Boolean(task.ephemeral_native) } };
+    } finally {
+      if (task.ephemeral_native) _cleanup_dsh_session(home, session_id);
+    }
   }
 
   return { initialize, call, run, close: rpc.close, list: cwd => call('session/list', { cwd }),

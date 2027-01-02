@@ -143,21 +143,30 @@ export function create_antigravity(options = {}) {
     if (previous && !context) throw new Error('找不到前置会话上下文');
     const text = previous ? '前置会话摘要\n' + context.slice(-12000) + '\n本轮请求\n' + task.prompt : task.prompt;
     const created = await call('CreateConversation', { projectId: project_id, title: task.title || task.prompt.slice(0, 60),
-      model: task.model || undefined, tags: [], prompt: [{ text }] });
+      model: task.model || undefined, tags: task.ephemeral_native ? ['agent-hub-ephemeral'] : [], prompt: [{ text }] });
     const id = created.conversationId || created.conversation?.id || created.conversation?.conversationId || created.id;
     if (!id) throw new Error('Desktop 未返回会话 ID');
     options.on_session?.(id, project_id);
-    let retries = 0;
-    for (;;) {
-      const response = await call('GetConversation', { conversationId: id });
-      const state = (response.conversation || response).state;
-      if (state?.runState === 'RUN_STATE_IDLE') {
-        const result = read_transcript(home, id);
-        if (result) return { result, project_id, external_session_id: id, backend: 'desktop',
-          metadata: { continued_via_context: Boolean(previous), effort_applied: false } };
-        if (++retries >= 20) throw new Error('会话已空闲，未找到完成的回复');
-      } else if (/ERROR|FAILED|CANCELLED/.test(state?.runState)) throw new Error(state.runState);
-      await sleep(options.poll_ms ?? 500, undefined, { signal });
+    if (task.ephemeral_native) {
+      await call('UpdateConversation', { conversationId: id, annotations: { archived: true } }).catch(() => {});
+    }
+    try {
+      let retries = 0;
+      for (;;) {
+        const response = await call('GetConversation', { conversationId: id });
+        const state = (response.conversation || response).state;
+        if (state?.runState === 'RUN_STATE_IDLE') {
+          const result = read_transcript(home, id);
+          if (result) return { result, project_id, external_session_id: id, backend: 'desktop',
+            metadata: { continued_via_context: Boolean(previous), effort_applied: false, ephemeral_native: Boolean(task.ephemeral_native) } };
+          if (++retries >= 20) throw new Error('会话已空闲，未找到完成的回复');
+        } else if (/ERROR|FAILED|CANCELLED/.test(state?.runState)) throw new Error(state.runState);
+        await sleep(options.poll_ms ?? 500, undefined, { signal });
+      }
+    } finally {
+      if (task.ephemeral_native) {
+        await call('DeleteConversation', { conversationId: id }).catch(() => {});
+      }
     }
   }
 

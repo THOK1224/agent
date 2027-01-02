@@ -1,7 +1,7 @@
 /** 本机 API、DOM 组件和共享会话状态。动态文本只通过文本节点插入。 */
 export const HARNESSES = { codex: 'Codex', antigravity: 'Antigravity', dsh: 'DSH' };
 export const PRESETS = { fast: '极速 · fast', default: '默认 · default', strict: '严格 · strict' };
-export const State = { settings: {}, tasks: [], approvals: [], sessions: [], swarms: [], projects: [], rooms: [], models: {}, cwd: '', active: '', active_room: null };
+export const State = { settings: {}, tasks: [], approvals: [], sessions: [], swarms: [], workflows: [], projects: [], rooms: [], models: {}, cwd: '', active: '', active_room: null, active_workflow: null };
 export const view = document.querySelector('#view');
 export const actions = document.querySelector('#actions');
 export const drawer = document.querySelector('#drawer');
@@ -90,7 +90,8 @@ export function empty(title, body, symbol = 'list', action) {
 
 export function badge(status) {
   const labels = { running: '运行中', queued: '排队中', done: '已完成', paused: '已暂停',
-    failed: '失败', cancelled: '已取消', waiting_approval: '待审批' };
+    failed: '失败', cancelled: '已取消', waiting_approval: '待审批',
+    replanning: '重规划', waiting_review: '等待确认', skipped: '未触发', idle: '待机' };
   return el('span', 'badge ' + status, labels[status] || status);
 }
 

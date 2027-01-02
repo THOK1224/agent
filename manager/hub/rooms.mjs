@@ -29,9 +29,9 @@ function _write_json(file, data) {
   fs.renameSync(tmp, file);
 }
 
-function _room_dir(home, room_id) {
+function _room_dir(home, room_id, base_dir) {
   if (!SAFE_ID.test(String(room_id || ''))) throw new Error('无效的群聊室 ID');
-  return path.join(home, 'brain', room_id);
+  return path.join(base_dir || path.join(home, 'brain'), room_id);
 }
 
 function _projects_file(home) {
@@ -238,14 +238,14 @@ function _sync_transcript(dir, meta, messages) {
 /**
  * @brief  创建新的项目群聊室（brain/<room-id>/{meta.json, messages.jsonl, transcript.md, artifacts/}）
  */
-export function create_room(home, { cwd, project_id, title }) {
+export function create_room(home, { cwd, project_id, title, base_dir }) {
   const resolved = path.resolve(String(cwd || '').trim());
   if (!cwd || !path.isAbsolute(resolved) || !fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
     throw new Error('需要有效的项目工作区绝对路径');
   }
   const now = new Date().toISOString();
   const id = 'room-' + randomUUID().slice(0, 12);
-  const dir = _room_dir(home, id);
+  const dir = _room_dir(home, id, base_dir);
   fs.mkdirSync(path.join(dir, 'artifacts'), { recursive: true });
   const meta = {
     id,
@@ -267,8 +267,8 @@ export function create_room(home, { cwd, project_id, title }) {
 /**
  * @brief  读取单个群聊室的全部消息
  */
-export function read_messages(home, room_id, { limit } = {}) {
-  const file = path.join(_room_dir(home, room_id), 'messages.jsonl');
+export function read_messages(home, room_id, { limit, base_dir } = {}) {
+  const file = path.join(_room_dir(home, room_id, base_dir), 'messages.jsonl');
   if (!fs.existsSync(file)) return [];
   const rows = [];
   for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
@@ -282,22 +282,22 @@ export function read_messages(home, room_id, { limit } = {}) {
 /**
  * @brief  获取群聊室元数据与消息列表
  */
-export function get_room(home, room_id, { limit } = {}) {
-  const dir = _room_dir(home, room_id);
+export function get_room(home, room_id, { limit, base_dir } = {}) {
+  const dir = _room_dir(home, room_id, base_dir);
   const meta = _read_json(path.join(dir, 'meta.json'), null);
   if (!meta) throw new Error('群聊室不存在');
   return {
     ...meta,
     transcript_path: path.join(dir, 'transcript.md'),
-    messages: read_messages(home, room_id, { limit }),
+    messages: read_messages(home, room_id, { limit, base_dir }),
   };
 }
 
 /**
- * @brief  列出所有群聊室（可按 cwd 过滤）
+ * @brief  列出所有群聊室（可按 cwd 与 base_dir 过滤）
  */
-export function list_rooms(home, { cwd } = {}) {
-  const root = path.join(home, 'brain');
+export function list_rooms(home, { cwd, base_dir } = {}) {
+  const root = base_dir || path.join(home, 'brain');
   if (!fs.existsSync(root)) return [];
   const key = cwd ? _norm(cwd) : null;
   const rooms = [];
@@ -314,8 +314,8 @@ export function list_rooms(home, { cwd } = {}) {
 /**
  * @brief  更新群聊室标题或元数据
  */
-export function update_room(home, room_id, patch = {}) {
-  const dir = _room_dir(home, room_id);
+export function update_room(home, room_id, patch = {}, { base_dir } = {}) {
+  const dir = _room_dir(home, room_id, base_dir);
   const meta = _read_json(path.join(dir, 'meta.json'), null);
   if (!meta) throw new Error('群聊室不存在');
   if (typeof patch.title === 'string' && patch.title.trim()) meta.title = patch.title.trim().slice(0, 120);
@@ -325,15 +325,15 @@ export function update_room(home, room_id, patch = {}) {
   }
   meta.updated_at = new Date().toISOString();
   _write_json(path.join(dir, 'meta.json'), meta);
-  _sync_transcript(dir, meta, read_messages(home, room_id));
+  _sync_transcript(dir, meta, read_messages(home, room_id, { base_dir }));
   return { ...meta, transcript_path: path.join(dir, 'transcript.md') };
 }
 
 /**
  * @brief  删除群聊室目录
  */
-export function delete_room(home, room_id) {
-  const dir = _room_dir(home, room_id);
+export function delete_room(home, room_id, { base_dir } = {}) {
+  const dir = _room_dir(home, room_id, base_dir);
   if (!fs.existsSync(dir)) throw new Error('群聊室不存在');
   fs.rmSync(dir, { recursive: true, force: true });
   return { deleted: room_id };
@@ -342,11 +342,11 @@ export function delete_room(home, room_id) {
 /**
  * @brief  向群聊室追加消息，同步更新 meta.json 与 transcript.md
  */
-export function append_message(home, room_id, msg) {
-  const dir = _room_dir(home, room_id);
+export function append_message(home, room_id, msg, { base_dir } = {}) {
+  const dir = _room_dir(home, room_id, base_dir);
   const meta = _read_json(path.join(dir, 'meta.json'), null);
   if (!meta) throw new Error('群聊室不存在');
-  const existing = read_messages(home, room_id);
+  const existing = read_messages(home, room_id, { base_dir });
   const seq = (existing.at(-1)?.seq || 0) + 1;
   const entry = {
     id: msg.id || 'msg-' + randomUUID().slice(0, 10),
@@ -404,12 +404,13 @@ export function build_room_context(home, room_id, target, {
   exclude_seq = null,
   max_messages = 8,
   max_chars = 6000,
+  base_dir,
 } = {}) {
-  const dir = _room_dir(home, room_id);
+  const dir = _room_dir(home, room_id, base_dir);
   const meta = _read_json(path.join(dir, 'meta.json'), null);
   if (!meta) return { prefix: '', latest_seq: 0 };
   const transcript = path.join(dir, 'transcript.md');
-  const all = read_messages(home, room_id);
+  const all = read_messages(home, room_id, { base_dir });
   const latest_seq = all.at(-1)?.seq || 0;
   const pointer = `[Agent-Hub 群聊室 room_id="${room_id}"；完整对话记录: ${transcript}；若需向其他 Harness 派发协作任务，请携带 room_id="${room_id}"；如需更早细节可读取该文件或调用 room_read_history]`;
 
@@ -449,8 +450,8 @@ export function build_room_context(home, room_id, target, {
 /**
  * @brief  标记目标 Harness 已读到指定 seq，并记录其在该群聊室绑定的底层 session_id
  */
-export function mark_room_seen(home, room_id, target, seq, external_session_id = null) {
-  const dir = _room_dir(home, room_id);
+export function mark_room_seen(home, room_id, target, seq, external_session_id = null, { base_dir } = {}) {
+  const dir = _room_dir(home, room_id, base_dir);
   const meta = _read_json(path.join(dir, 'meta.json'), null);
   if (!meta) return null;
   meta.cursors = { ...meta.cursors, [target]: Math.max(meta.cursors?.[target] || 0, seq || 0) };

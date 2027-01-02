@@ -44,3 +44,25 @@
 - 修复 `manager/ui/projects.mjs` 中 `POST /api/rooms` 后 SSE `room.updated` 与返回回调同时 `unshift` 导致新建会话出现两条的 Bug，并在 `draw_tree()` 增加按 `id` 去重。
 - 升级 `manager/hub/rooms.mjs` 与 `manager/hub/daemon.mjs`：`projects.json` 兼容迁移为 `{ projects, hidden }`，支持移除手动项目与自动发现项目并清理对应 `.agent-hub/brain` 群聊室，绝不删除磁盘目录与三家 Harness 原生会话；`manager/ui/projects.mjs` 与 `styles.css` 增加项目行悬停删除按钮。
 - 更新 `rules/AGENTS.md`（补充 `# 四、多 agent 协作说明`）、`manager/README.md`（补全 Agent-Hub 使用说明）与 `.gitignore`（忽略 `/.agent-hub/` 和 `manager/data/`）。
+
+## 2027-01-02 工作流画布升级、双向通信打断、助手多会话与隔离缓存区
+
+- 新增 `manager/hub/cache.mjs`（`.agent-hub/cache/{workflow-runs,mcp-tasks}/`，默认保留最近 20 条，支持预览、单条删除与清空）。
+- 泛化 `manager/hub/rooms.mjs` 支持可选 `base_dir`，使工作流助手多会话群聊直接复用 `meta.json` / `messages.jsonl` / `transcript.md` 与三层增量上下文。
+- 升级三家 Runner 与 `manager/hub/engine.mjs` 实现原生会话隔离（`ephemeral_native`）：Codex 传入 `ephemeral: true`；Antigravity Desktop 归档隐藏后在 `finally` 删除；DSH 结束后清理 `~/.dsh/sessions/` 临时文件；跨端 `task_dispatch` 与 `swarm_launch` 默认隔离并落入缓存区（可选 `keep_native_session: true` 放行），工作流助手与项目群聊保留原生工作区会话。
+- 新增 `manager/hub/workflows.mjs`：内置 4 套模板、单项目多工作流 CRUD、非单线程扇出/多入边汇聚、`workflow_route` 动态路由、任意方向（含上游反馈）节点间通信、`P0 > P1 > P2` 优先级与 300ms 打断聚合窗口、`max_revisions` 防死循环、人工确认卡点通过/打回、权限继承与覆盖、自动 Worktree 隔离、断点续跑与单节点试跑。
+- 接入 `manager/hub/daemon.mjs` 全套工作流/助手会话/缓存区 REST & SSE 路由；在 `manager/hub/mcp_server.mjs` 补齐 `PUT`/`DELETE` 支持并新增 12 个工作流 MCP 工具（总计 30 个）。
+- 新增 `manager/ui/workflows.mjs`，更新 `index.html`、`common.mjs`、`app.js`、`styles.css`：左侧「Swarm 并行」升级为「工作流」（`#swarms` 自动跳转），实现四栏布局（主导航 | 点阵画布 | 工作流助手群聊 | 最右侧可折叠助手会话栏）、长按拖动节点、Ctrl+点击连线、双击居中详细配置弹窗、缓存区管理弹窗。
+- 新增 `manager/test/workflows.test.mjs` 并更新 `daemon_mcp.test.mjs` 与 `ui.test.mjs`；全量测试 29/29 通过（0 失败）。
+
+## 2027-01-02 工作流与助手会话解耦、连线交互、局部返工、审批自动继续与问卷决策
+
+- 助手面板（`manager/ui/workflows.mjs`、`styles.css`）：取消 `480px` 宽限，支持拉至全屏（超过 92% 自动全屏）及标题栏最大化/还原按钮（`Esc` 退出）。
+- 连线交互：`edges` 增加控制点 `cx`/`cy` 持久化，改为二次贝塞尔绘制；单击高亮可 `Delete`/`Backspace` 删除，拖动连线或中点圆柄自由调弧度，双击进入改指向模式（单击目标节点换终点，点空白或 `Esc` 退出）。
+- 工作流与助手会话解耦（`manager/hub/workflows.mjs`、`daemon.mjs`、`ui/workflows.mjs`）：助手会话迁至 `.agent-hub/assistant-rooms/`（按 `cwd` 独立归属并自动迁移旧数据），删工作流不删助手会话，切换工作流不重置助手对话，单会话自动感知工作区全部工作流。
+- 局部返工：`run_workflow` 与 `workflow_run` 新增 `start_node_id`，正向 BFS 计算可达下游集合并自动继承最近一次运行的上游产出；画布选中节点时工具栏显示「从「节点名」开始」，节点弹窗提供「从此节点向下运行」。
+- 审批自动继续与决策问卷（`db.mjs`、`permissions.mjs`、`runners/codex.mjs`、`engine.mjs`、`daemon.mjs`、`mcp_server.mjs`、`ui/work.mjs`）：
+  - `approvals` 表自动迁移支持 `kind='questionnaire'` 与 `response_json`；新增 `ask_user_questionnaire` MCP 工具（工具总数 31）及 Codex `item/tool/requestUserInput` 映射；
+  - 修复 Codex `mcpServer/elicitation/request` 接受时 `content` 返回 `{}`（原为 `null` 导致模型不继续）及 `serverName`/`_meta.tool_name` 解析；
+  - 新增 `allow_task`（本任务后续全部允许）、`task_wait(wait_for_approval)` 与重启暂停任务的一键续跑。
+- 重写根目录 `README.md`，完整收录 Agent-Hub 使用手册与 `agent/` 下全部已安装资产清单（Rules/MCP/115 Skills/8 Plugins）。

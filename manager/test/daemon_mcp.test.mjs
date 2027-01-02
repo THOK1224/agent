@@ -65,7 +65,7 @@ test('本机令牌、REST、SSE、MCP 派发、挂起立即返回、恢复、续
     assert.equal((await local_fetch(url + '/api/bootstrap', { headers: { host: 'example.invalid' } })).status, 403);
     await mcp.connect(b);
     await client.connect(a);
-    assert.equal((await client.listTools()).tools.length, 18);
+    assert.equal((await client.listTools()).tools.length, 31);
     const tool = async (name, args) => {
       const response = await client.callTool({ name, arguments: args });
       assert.ok(!response.isError, response.content[0].text);
@@ -82,6 +82,8 @@ test('本机令牌、REST、SSE、MCP 派发、挂起立即返回、恢复、续
     const done = await tool('task_wait', { task_id: id });
     assert.equal(done.status, 'done');
     assert.equal(done.result, 'allow_always');
+    assert.equal(done.meta_json.ephemeral_native, true);
+    assert.ok(fs.existsSync(path.join(home, 'cache/mcp-tasks', id, 'output.md')));
     const next = await tool('task_followup', { task_id: id, prompt: 'cmd', wait_seconds: 1 });
     assert.equal(next.result, 'allow_once');
     assert.equal(next.parent_task_id, id);
