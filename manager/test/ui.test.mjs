@@ -61,7 +61,7 @@ test('UI 静态资源、MIME、模块引用、无外部依赖与 JS 语法', asy
     if (ext === '.html') {
       assert.match(body, /type="module" src="\/app.js"/);
       assert.match(body, /href="\/styles.css"/);
-      for (const page of ['projects', 'workspaces', 'approvals', 'workflows', 'permissions', 'assets', 'network']) {
+      for (const page of ['projects', 'workspaces', 'approvals', 'workflows', 'permissions', 'usage', 'assets', 'network']) {
         assert.ok(body.includes('href="#' + page + '"'));
       }
     }

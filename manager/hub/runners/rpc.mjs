@@ -31,12 +31,15 @@ export function closest_project(cwd, projects) {
     for (const entry of roots) {
       const root = typeof entry === 'string' ? entry : entry?.path;
       if (!root) continue;
-      const api = /^[a-z]:/i.test(root) ? path.win32 : path;
-      const relative = api.relative(root, cwd);
+      const is_win = /^[a-z]:/i.test(root) || /^[a-z]:/i.test(cwd);
+      const api = is_win ? path.win32 : path;
+      const lhs = is_win ? api.resolve(root).toLowerCase() : api.resolve(root);
+      const rhs = is_win ? api.resolve(cwd).toLowerCase() : api.resolve(cwd);
+      const relative = api.relative(lhs, rhs);
       if (api.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + api.sep)) continue;
-      if (api.resolve(root).length > length) {
+      if (lhs.length > length) {
         best = project;
-        length = api.resolve(root).length;
+        length = lhs.length;
       }
     }
   }

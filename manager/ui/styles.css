@@ -341,9 +341,10 @@ body.is-workflows #view { max-width: none; margin: 0; height: 100dvh; gap: 0 }
 .wf-asst-stream { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 14px }
 .wf-asst-empty { margin: auto; text-align: center; padding: 24px 12px }
 .wf-asst-composer-wrap { padding: 10px 12px 12px; border-top: 1px solid #F3F4F6; background: #FFFFFF; flex: none }
-.wf-composer { padding: 8px 10px; border-radius: 12px }
-.wf-composer > .flex { gap: 5px }
-.wf-composer .ctl-select { font-size: 11px; padding: 3px 18px 3px 6px; max-width: 120px }
+.wf-composer { padding: 10px 12px; border-radius: 14px }
+.wf-composer .chat-ctl-top, .wf-composer .chat-ctl-bot { gap: 6px }
+.wf-composer .chat-ctl-top > .flex, .wf-composer .chat-ctl-bot > .flex { gap: 6px; flex-wrap: wrap }
+.wf-composer .ctl-select { font-size: 12px; padding: 3px 20px 3px 7px; max-width: 170px }
 .wf-sess-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 3px }
 .wf-sess-row { display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 8px }
 .wf-sess-row:hover, .wf-sess-row.active { background: #ECEEF2 }
@@ -380,6 +381,38 @@ body.is-workflows #view { max-width: none; margin: 0; height: 100dvh; gap: 0 }
 .q-opt:hover { border-color: #CBD5E1; background: #FAFAFB }
 .q-opt input { width: auto; margin-top: 3px }
 .q-rec { font-size: 11px; font-weight: 600; color: #047857; background: #ECFDF5; border: 1px solid #A7F3D0; border-radius: 99px; padding: 0 7px }
+
+/* 用量管理视图 */
+.usage-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px }
+.usage-seg { display: inline-flex; align-items: center; gap: 3px; background: var(--soft); border: 1px solid var(--line); border-radius: 10px; padding: 3px }
+.usage-seg button { padding: 5px 12px; border-radius: 7px; font-size: 13px }
+.usage-custom { display: flex; align-items: center; gap: 8px }
+.usage-date { width: auto; padding: 5px 10px; font-size: 13px }
+.usage-meta { margin-top: -6px }
+.usage-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; align-items: start }
+.usage-quotas { display: flex; flex-direction: column; gap: 12px }
+.usage-meter { display: flex; flex-direction: column; gap: 5px }
+.usage-meter-label { font-size: 13px; color: #374151 }
+.usage-meter-val { font-size: 14px; font-variant-numeric: tabular-nums }
+.usage-meter-val.ok { color: #047857 }
+.usage-meter-val.warn { color: #B45309 }
+.usage-meter-val.low { color: var(--red) }
+.usage-bar { height: 7px; border-radius: 99px; background: var(--hover); overflow: hidden }
+.usage-bar-fill { height: 100%; border-radius: 99px; background: #CBD5E1; transition: width .2s }
+.usage-bar-fill.ok { background: #10B981 }
+.usage-bar-fill.warn { background: #F59E0B }
+.usage-bar-fill.low { background: var(--red) }
+.usage-balance { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; background: #F8FAFC; border: 1px solid var(--line); border-radius: 10px }
+.usage-balance-val { display: flex; align-items: center; gap: 8px }
+.usage-balance-val strong { font-size: 24px; letter-spacing: -.5px; font-variant-numeric: tabular-nums }
+.usage-divider { border-top: 1px solid var(--line) }
+.usage-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px }
+.usage-stat { background: #FAFAFB; border: 1px solid var(--line); border-radius: 9px; padding: 10px 12px }
+.usage-stat strong { font-size: 16px; font-variant-numeric: tabular-nums }
+.usage-daily .table-wrap { margin-top: 8px }
+.usage-daily table { min-width: 0; table-layout: auto; font-size: 12px }
+.usage-daily th, .usage-daily td { padding: 8px 10px; white-space: nowrap }
+@media (max-width: 1180px) { .usage-grid { grid-template-columns: minmax(0, 1fr) } }
 @media (max-width: 1080px) {
   :root { --side: 202px }
   aside { padding-inline: 10px }

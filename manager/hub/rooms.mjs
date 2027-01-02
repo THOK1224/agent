@@ -53,9 +53,10 @@ function _discover_external_projects(registry, db) {
       if (!file.endsWith('.json')) continue;
       const data = _read_json(path.join(agy_dir, file), null);
       for (const res of data?.projectResources?.resources || []) {
-        if (!res?.folderUri?.startsWith('file:')) continue;
+        const folder_uri = res?.folderUri || res?.gitFolder?.folderUri || res?.localFolder?.folderUri || res?.directory?.folderUri;
+        if (!folder_uri?.startsWith('file:')) continue;
         try {
-          const dir = decodeURIComponent(new URL(res.folderUri).pathname).replace(/^\/([a-z]:)/i, '$1');
+          const dir = decodeURIComponent(new URL(folder_uri).pathname).replace(/^\/([a-z]:)/i, '$1');
           found.push({ cwd: path.resolve(dir), name: data.name || path.basename(dir), source: 'antigravity' });
         } catch { /* 跳过无效 URI */ }
       }

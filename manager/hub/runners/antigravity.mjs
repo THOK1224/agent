@@ -31,14 +31,31 @@ export function discover_desktop(home, env = process.env) {
   return null;
 }
 
+function _extract_uris(resources = []) {
+  const uris = [];
+  for (const res of resources) {
+    if (!res || typeof res !== 'object') continue;
+    const direct = res.folderUri || res.gitFolder?.folderUri || res.localFolder?.folderUri || res.directory?.folderUri;
+    if (typeof direct === 'string' && direct.startsWith('file:')) {
+      uris.push(direct);
+      continue;
+    }
+    for (const val of Object.values(res)) {
+      if (val && typeof val === 'object' && typeof val.folderUri === 'string' && val.folderUri.startsWith('file:')) {
+        uris.push(val.folderUri);
+      }
+    }
+  }
+  return uris;
+}
+
 export function project_id_for(home, cwd) {
   const projects = [];
   for (const file of _files(path.join(home, 'config/projects'), /\.json$/)) {
     try {
       const data = JSON.parse(fs.readFileSync(file, 'utf8'));
       const roots = [];
-      for (const { folderUri } of data.projectResources?.resources || []) {
-        if (!folderUri?.startsWith('file:')) continue;
+      for (const folderUri of _extract_uris(data.projectResources?.resources || [])) {
         roots.push(decodeURIComponent(new URL(folderUri).pathname).replace(/^\/([a-z]:)/i, '$1'));
       }
       projects.push({ id: data.projectId || data.id || path.basename(file, '.json'), roots });

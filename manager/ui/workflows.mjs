@@ -1067,6 +1067,83 @@ export function workflows_view(signal, _sec, { toggle_nav } = {}) {
     sess_pane.replaceChildren(head, list);
   }
 
+  // 统一与「项目」群聊一致的双排圆角输入盒（仅创建一次，避免 SSE 刷新丢失草稿）
+  const asst_target = pick(HARNESSES, 'antigravity', '目标运行时');
+  asst_target.className = 'ctl-select strong';
+  const asst_session = el('select', { className: 'ctl-select' });
+  asst_session.setAttribute('aria-label', '目标底层会话');
+  const asst_ctx = pick({ smart: '智能增量', recent: '近期全部', none: '不携带' }, 'smart', '上下文模式');
+  asst_ctx.className = 'ctl-select';
+  const asst_me = model_effort_picker(() => asst_target.value, '', '', { compact: true });
+  const asst_fast = toggle('Fast', State.settings.defaults?.codex?.fast_mode);
+  const asst_perm = pick(PRESETS, State.settings.permissions?.default || 'default', '权限档位');
+  asst_perm.className = 'ctl-select';
+  const asst_edits = toggle('允许写入', false);
+  const asst_draft = el('textarea', {
+    className: 'chat-input',
+    rows: 2,
+    placeholder: '输入指令，@codex / @antigravity / @dsh 可快速切换对象（Enter 发送，Shift+Enter 换行）',
+  });
+  const asst_send = button('', async () => {
+    if (!active_room) return;
+    const text = asst_draft.value.trim();
+    if (!text) return;
+    asst_draft.value = '';
+    await api(`assistant-rooms/${encodeURIComponent(active_room.id)}/messages`, 'POST', {
+      active_workflow_id: wf?.id || undefined,
+      target: asst_target.value,
+      external_session_id: asst_session.value || undefined,
+      context_mode: asst_ctx.value,
+      model: asst_me.model(),
+      effort: asst_me.effort(),
+      fast_mode: asst_target.value === 'codex' ? asst_fast.firstChild.checked : undefined,
+      permission_preset: asst_perm.value,
+      allow_edits: asst_edits.firstChild.checked,
+      content: text,
+    });
+  }, 'chat-send', 'send');
+  asst_send.title = '发送';
+
+  function sync_asst_sessions() {
+    const h = asst_target.value;
+    asst_session.replaceChildren(new Option('新建独立会话', ''));
+    if (active_room) {
+      const bound = active_room.harness_sessions?.[h];
+      const rows = new Map();
+      for (const s of State.sessions.filter(x => x.harness === h && _same_dir(x.cwd, active_room.cwd))) {
+        rows.set(s.external_id, s.title || s.external_id);
+      }
+      if (bound && !rows.has(bound)) rows.set(bound, '本群已绑定 · ' + bound.slice(0, 12));
+      for (const [id, title] of rows) asst_session.append(new Option(String(title).slice(0, 32), id));
+      asst_session.value = bound && rows.has(bound) ? bound : '';
+    }
+    asst_fast.hidden = h !== 'codex';
+  }
+
+  asst_target.onchange = () => { asst_me.sync('', ''); sync_asst_sessions(); };
+  asst_perm.onchange = () => { if (wf) run(() => save_wf({ assistant_permission_preset: asst_perm.value })); };
+  asst_draft.addEventListener('input', () => {
+    const m = /^@(codex|antigravity|dsh|反重力)\s+/i.exec(asst_draft.value);
+    if (m) {
+      const mapped = m[1] === '反重力' ? 'antigravity' : m[1].toLowerCase();
+      if (asst_target.value !== mapped) {
+        asst_target.value = mapped;
+        asst_me.sync('', '');
+        sync_asst_sessions();
+      }
+      asst_draft.value = asst_draft.value.slice(m[0].length);
+    }
+  });
+  asst_draft.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); asst_send.click(); }
+  });
+  const asst_composer_box = el('div', 'chat-composer wf-composer',
+    el('div', 'chat-ctl-top', flex(asst_target, asst_session, asst_ctx)),
+    asst_draft,
+    el('div', 'chat-ctl-bot', flex(asst_me.model_node, asst_me.effort_node, asst_fast, asst_perm, asst_edits), asst_send),
+  );
+  asst_composer_wrap.append(asst_composer_box);
+
   /* === 渲染右侧「工作流助手」群聊栏 === */
   function render_assistant() {
     const max_btn = button('', () => {
@@ -1096,9 +1173,9 @@ export function workflows_view(signal, _sec, { toggle_nav } = {}) {
     );
 
     asst_stream.replaceChildren();
+    asst_composer_wrap.hidden = !active_cwd || !active_room;
     if (!active_cwd || !active_room) {
       asst_stream.append(small('选择项目工作区后，可在这里指挥三家 Harness 同时管理该工作区的多条工作流。'));
-      asst_composer_wrap.replaceChildren();
       return;
     }
 
@@ -1125,42 +1202,8 @@ export function workflows_view(signal, _sec, { toggle_nav } = {}) {
       asst_stream.scrollTop = asst_stream.scrollHeight;
     }
 
-    const target_sel = el('select', { className: 'ctl-select strong' });
-    for (const [k, v] of Object.entries(HARNESSES)) target_sel.append(new Option('@' + v, k));
-    target_sel.value = 'antigravity';
-    const me = model_effort_picker(() => target_sel.value, '', '', { compact: true });
-    target_sel.onchange = () => me.sync('', '');
-
-    const perm_sel = el('select', { className: 'ctl-select' });
-    for (const [k, v] of Object.entries(PRESETS)) perm_sel.append(new Option('权限: ' + v, k));
-    perm_sel.value = wf?.assistant_permission_preset || 'default';
-    perm_sel.onchange = () => { if (wf) run(() => save_wf({ assistant_permission_preset: perm_sel.value })); };
-
-    const draft = el('textarea', { className: 'chat-input', placeholder: '指挥工作区助手，可同时管理多条工作流...', rows: 2 });
-    const send_btn = button('', async () => {
-      const text = draft.value.trim();
-      if (!text) return;
-      draft.value = '';
-      await api(`assistant-rooms/${encodeURIComponent(active_room.id)}/messages`, 'POST', {
-        active_workflow_id: wf?.id || undefined,
-        target: target_sel.value,
-        model: me.model(),
-        effort: me.effort(),
-        permission_preset: perm_sel.value,
-        content: text,
-      });
-    }, 'chat-send', 'send');
-    draft.addEventListener('keydown', ev => {
-      if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send_btn.click(); }
-    });
-
-    asst_composer_wrap.replaceChildren(
-      el('div', 'chat-composer wf-composer',
-        flex(target_sel, me.model_sel, perm_sel),
-        draft,
-        split(small('原生工作区会话 · 可管多工作流'), send_btn),
-      ),
-    );
+    asst_perm.value = wf?.assistant_permission_preset || State.settings.permissions?.default || 'default';
+    sync_asst_sessions();
   }
 
   // 实时 SSE 更新

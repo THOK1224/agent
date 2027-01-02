@@ -26,6 +26,7 @@ import { workflow_templates, list_workflows, get_workflow, create_workflow, save
   list_assistant_rooms, create_assistant_room, get_assistant_room,
   update_assistant_room, delete_assistant_room, create_workflow_engine } from './workflows.mjs';
 import { list_cache, read_cache_item, delete_cache_item, clear_cache } from './cache.mjs';
+import { get_usage_report } from './usage.mjs';
 
 const MANAGER = path.resolve(import.meta.dirname, '..');
 const REGISTRY = path.resolve(MANAGER, '../registry.yaml');
@@ -270,6 +271,13 @@ function _routes({ db, registry, registry_path, info, engine, workflows, factori
         return { ...public_info, tasks: db.sql.prepare('SELECT status, count(*) AS count FROM tasks GROUP BY status').all(),
           network: await diagnose_network(registry, settings()) };
       case 'GET /api/doctor': return diagnose_network(registry, settings());
+      case 'GET /api/usage': return get_usage_report(registry, {
+        window: query.get('window') || 'today',
+        from: query.get('from') || undefined,
+        to: query.get('to') || undefined,
+        refresh: query.get('refresh') === '1',
+        cache_home: db.home,
+      });
       case 'GET /api/models': return _query('models', registry, settings(), target, undefined, factories, query.get('refresh') === '1');
       case 'POST /api/fs/pick-folder': return _pick_folder(data.initial_dir);
       case 'GET /api/projects': return list_projects(db.home, registry, db);

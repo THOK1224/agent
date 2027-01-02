@@ -4,6 +4,7 @@ import { projects_view } from './projects.mjs';
 import { workflows_view } from './workflows.mjs';
 import { workspaces, approvals, swarms, update_detail, open_task_detail } from './work.mjs';
 import { permissions, assets, network } from './settings.mjs';
+import { usage_view } from './usage.mjs';
 
 const LAYOUT_KEY = 'hub-layout';
 const COLLAPSE_NAV_AT = 115;
@@ -105,6 +106,7 @@ const PAGES = {
     workflows_view(sig, sec, { toggle_nav: _toggle_nav })],
   swarms: ['Swarm 并行', '分配并行任务，通过共享留言板协调进度。', swarms],
   permissions: ['权限策略', '设置默认权限，并为特定操作添加例外规则。', permissions],
+  usage: ['用量管理', '独立查看 Codex 与 Antigravity 剩余额度、DSH 钱包余额及各窗口 Token 用量。', usage_view],
   assets: ['资产管理', '查看各运行时的公共资产，检查配置与清单是否一致。', assets],
   network: ['网络与健康', '配置 Clash 分流、运行时默认参数和本机连接。', network],
 };

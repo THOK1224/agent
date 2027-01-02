@@ -66,3 +66,10 @@
   - 修复 Codex `mcpServer/elicitation/request` 接受时 `content` 返回 `{}`（原为 `null` 导致模型不继续）及 `serverName`/`_meta.tool_name` 解析；
   - 新增 `allow_task`（本任务后续全部允许）、`task_wait(wait_for_approval)` 与重启暂停任务的一键续跑。
 - 重写根目录 `README.md`，完整收录 Agent-Hub 使用手册与 `agent/` 下全部已安装资产清单（Rules/MCP/115 Skills/8 Plugins）。
+
+## 2027-01-02 修复 Antigravity 项目匹配、统一助手输入框与新增用量管理
+
+- 提交前序已验收工作流与审批改动为本地 commit `2d1914e`。
+- 修复 Antigravity `gitFolder.folderUri` 项目未匹配 bug（`runners/antigravity.mjs`、`runners/rpc.mjs`、`rooms.mjs`），Windows 路径比较统一大小写不敏感。
+- 统一 `ui/workflows.mjs` 助手输入框与 `ui/projects.mjs` 双排圆角输入盒（支持 `@` 快捷切换、底层会话选择、上下文模式、模型/深度/Fast/权限/允许写入，且只创建一次不丢失草稿）。
+- 新增「用量管理」功能（`hub/usage.mjs`、`daemon.mjs`、`ui/usage.mjs`、`index.html`、`app.js`、`styles.css`）：纯本地只读独立展示 Codex（5h/周额度 + 流式增量解析 2GB `sessions` 分窗口 Token）、Antigravity（模型池剩余额度 + 分日 Token）、DSH（钱包余额 + 账本分窗口 Token）。

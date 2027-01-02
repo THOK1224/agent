@@ -19,7 +19,7 @@
   - `.\agent-hub.cmd status` / `clean` / `doctor`：核查同步一致性、清理托管项、诊断 Clash 代理（默认 Codex/Antigravity 走代理，DSH 直连，回环地址强制绕过）。
   - `.\agent-hub.cmd shortcut`：重建桌面与开始菜单快捷方式。
 
-### 控制台 7 个视图
+### 控制台 8 个视图
 
 1. **项目（默认首页）**：多 Agent 群聊工作台，左侧管理项目与会话树（移除项目仅删除 Agent-Hub 记录与 `.agent-hub\brain` 会话，不删磁盘文件夹或原生会话）；右侧支持 `@codex` / `@antigravity` / `@dsh`、联动模型/思考深度下拉、Codex Fast 开关、三层智能增量上下文、Markdown 渲染与代码块复制。
 2. **工作流（原 Swarm 并行升级）**：
@@ -33,8 +33,9 @@
    - 处理权限请求（`本次允许` / `本任务后续全部允许` / `加入白名单并允许` / `拒绝`），**永不自动超时**；审批通过后挂起中的原模型自动继续执行，重启导致的 `paused` 任务提供一键续跑。
    - 支持**决策问卷（`questionnaire`）**：接收 Codex 原生 `requestUserInput` 或通用 `ask_user_questionnaire` 问卷（单选/多选 + 推荐项徽章 + 自由补充说明），提交后答案直接回传给模型并继续执行。
 5. **权限策略**：顶层档位（`fast` / `default` / `strict`）、按运行时与工作区覆写，及 `file`、`command`、`mcp`、`network_handoff` 四类规则。
-6. **资产管理**：查看 Rules / Skills / MCP / Plugins 分配矩阵，支持在线编辑 `registry.yaml` 与一键同步。
-7. **网络与健康**：配置 Clash 分流模式、三家默认模型/思考深度/Fast 与 `Doctor` 诊断。
+6. **用量管理**：纯本地只读独立展示三家配额、余额与分窗口（`本日` / `本周` / `本月` / `总用量` / `自定义`）Token 用量：Codex 5h/周剩余额度与按日 Token、Antigravity 模型池剩余额度与参考成本、DSH 钱包余额与账本花费。
+7. **资产管理**：查看 Rules / Skills / MCP / Plugins 分配矩阵，支持在线编辑 `registry.yaml` 与一键同步。
+8. **网络与健康**：配置 Clash 分流模式、三家默认模型/思考深度/Fast 与 `Doctor` 诊断。
 
 ### 本地存储结构（`.agent-hub\`，已 gitignore）
 
