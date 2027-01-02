@@ -92,3 +92,19 @@
   - `daemon.mjs` 请求体上限升至 24MB、CSP 增加 `img-src 'self' data: blob:` 并新增 `GET /api/attachments/...` 与 `POST /api/fs/pick-files`；
   - `open_ui()` 在 Windows 下优先以 `msedge.exe --app=<url>` 独立应用窗口模式打开，`index.html` 补齐站点图标。
 - **验证**：`test/rooms.test.mjs` 与 `test/daemon_mcp.test.mjs` 新增快照撤销、附件预览、会话回填/重命名/删除与助手透传测试；修复测试仓库 `core.autocrlf=false` 后全量 36/36 通过；重启本地服务并在浏览器（1440×900）实测 `#projects` 与 `#workflows` 全部交互与窄栏浮层复测通过（0 控制台错误，0 HTTP 4xx/5xx）。
+
+## 2027-01-02 完整日志 Markdown 修复、浏览器式多标签页、内嵌文件阅读器、常驻助手停靠栏与会话自动延续
+
+- **Markdown 完整读取与增强**（`manager/hub/runners/antigravity.mjs`、`manager/ui/markdown.mjs`）：
+  - `read_transcript()` 优先读取 `transcript_full.jsonl`，不存在时回退 `transcript.jsonl`，避免长回复被 `<truncated ...>` 截断代码块围栏；
+  - `markdown.mjs` 支持 H1-H6、缩进围栏代码块、保留 `<ol start="N">` 序号、行内 `<br>`、裸 URL，并将链接分为本地文件（`data-file-path`，支持 `#L10-L20`）与网页链接（`data-ext-url`）。
+- **中央多标签页、拖拽排序与全局常驻助手停靠栏**（`ui/index.html`、`ui/common.mjs`、`ui/app.js`、`ui/assistant_dock.mjs`、`ui/workflows.mjs`、`ui/styles.css`、`ui/{projects,work,settings,usage,chat_stream}.mjs`）：
+  - `<main>` 升级为 `[中央多标签区 #center-pane | 右侧工作区助手停靠栏 #assistant-dock]`，顶部 38px `#tab-bar` 支持 `+` 新建标签页（含 8 模块快捷卡片与打开本地文件按钮）、`×`/中键关闭、横向滚轮与 HTML5 拖拽重排（插入蓝线指示、不销毁内部 DOM）；
+  - 普通点击左侧导航切换当前标签页，`Ctrl+点击`/中键新开标签页；各视图绑定各自挂载容器防止后台 SSE 串扰；
+  - 右侧工作区助手及最右侧会话栏抽离为全局 `assistant_dock.mjs`，打开文件阅读标签时保持常驻不断开，切到「项目」标签自动隐藏，切回工作流或文件标签自动恢复；`#tab-bar` 右端提供快捷开关。
+- **中央内嵌文件阅读器与默认浏览器打开链接**（`hub/file_viewer.mjs`、`hub/daemon.mjs`、`ui/file_viewer.mjs`）：
+  - 新增 `GET /api/fs/read`、`GET /api/fs/raw`（token 鉴权）、`POST /api/fs/open-url`（仅 `http/https/mailto`）与 `POST /api/fs/open-external`，CSP 增加 `frame-src 'self'`；
+  - 支持 Markdown（预览/源码切换，内部相对链接继续开新标签）、源码/脚本/配置（行号、轻量语法着色、目标行黄色高亮、自动换行、复制）、PDF（同源 `<iframe>`）、图片缩放、零依赖 `zlib` DOCX 解析与外部程序打开/定位文件夹。
+- **按工作区自动延续最后一次会话**（`ui/chat_composer.mjs`）：
+  - 新增 `_resolve_default_session()`：优先房间绑定 → 房间消息倒序 → 工作区下该 Harness 最近交流会话，从未发过消息则保持「新建独立会话」；切换房间/Harness 或发送完成后自动跟进最新会话，手动点选同步持久化至房间 `harness_sessions`。
+- **验证**：新增 `test/file_viewer.test.mjs` 与 `runners.test.mjs` 完整日志用例；修复 `<w:numPr/>` 正则、`daemon.close()` 连接关闭与 `Tabs`/`globalThis.history` 防护后全量 **40/40 通过**；浏览器（1440×900）实测标签拖拽重排、打开 `SPEC.md`/`RUNBOOK.md`/`preprocess_2d.py` 时右侧助手常驻与切换自动显隐、行高亮与语法着色、三家工作区会话自动延续均通过（0 控制台错误，0 HTTP 4xx/5xx）。

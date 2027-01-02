@@ -8,7 +8,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { create_codex } from '../hub/runners/codex.mjs';
 import { create_dsh } from '../hub/runners/dsh.mjs';
-import { create_antigravity, project_id_for } from '../hub/runners/antigravity.mjs';
+import { create_antigravity, project_id_for, read_transcript } from '../hub/runners/antigravity.mjs';
 import { open_db } from '../hub/db.mjs';
 import { create_permissions } from '../hub/permissions.mjs';
 import { temp_dir, write } from './helpers.mjs';
@@ -238,4 +238,17 @@ test('agy 原生续聊、effort 与代理注入', async t => {
   assert.deepEqual(invocation.args, ['-p', 'x', '--output-format', 'stream-json', '--conversation', 'session', '--effort', 'high']);
   assert.equal(invocation.opts.env.HTTPS_PROXY, 'http://127.0.0.1:9999');
   assert.equal(reply.result, 'ok');
+});
+
+test('read_transcript 优先读取 transcript_full.jsonl 避免截断，无则回退 transcript.jsonl', t => {
+  const home = temp_dir(t);
+  write(path.join(home, 'antigravity/brain/full1/.system_generated/logs/transcript.jsonl'),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', text: 'short\n<truncated 1573 bytes>' }));
+  write(path.join(home, 'antigravity/brain/full1/.system_generated/logs/transcript_full.jsonl'),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', text: '```text\ncomplete body\n```\n\n**结论**' }));
+  assert.equal(read_transcript(home, 'full1'), '```text\ncomplete body\n```\n\n**结论**');
+
+  write(path.join(home, 'antigravity/brain/onlycompact/.system_generated/logs/transcript.jsonl'),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', status: 'DONE', text: 'fallback reply' }));
+  assert.equal(read_transcript(home, 'onlycompact'), 'fallback reply');
 });

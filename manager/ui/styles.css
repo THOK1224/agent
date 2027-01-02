@@ -73,8 +73,45 @@ footer small { font-size: 12px; font-variant-numeric: tabular-nums }
 .lamp.good { background: #16a36a }
 .lamp.bad { background: var(--red) }
 footer .lamp { margin-left: auto }
-main { margin-left: var(--side); padding: 50px clamp(28px, 5vw, 84px) 80px }
-main > * { max-width: 1030px; margin-inline: auto }
+main { margin-left: var(--side); height: 100dvh; display: flex; flex-direction: row; padding: 0; overflow: hidden }
+#center-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; overflow: hidden }
+.asst-dock { --wf-asst: 340px; --wf-sess: 184px; display: flex; height: 100%; flex: none; background: #FFFFFF; overflow: hidden }
+.asst-dock[hidden] { display: none !important }
+.asst-dock.sess-closed .wf-sess-pane, .asst-dock.sess-closed .wf-sess-resizer { display: none }
+main.dock-max #center-pane, main.dock-max #dock-resizer { display: none }
+main.dock-max .asst-dock { flex: 1; width: auto }
+main.dock-max .asst-dock .wf-asst-pane { flex: 1; width: auto; border-left: 0 }
+#dock-resizer { position: relative; left: auto; top: auto; bottom: auto; width: 5px; flex: none; margin-inline: -2px; background: transparent; z-index: 5 }
+#dock-resizer:hover { background: rgb(37 99 235 / 26%) }
+#tab-bar { height: 38px; flex: none; display: flex; align-items: flex-end; gap: 4px; padding: 5px 10px 0; background: #F3F4F6; border-bottom: 1px solid var(--line); user-select: none }
+.tab-nav-toggle { min-width: 28px; min-height: 28px; padding: 4px; margin-bottom: 4px }
+.tab-dock-toggle { min-width: 28px; min-height: 28px; padding: 4px; margin: 0 0 3px auto }
+.tab-strip { display: flex; align-items: flex-end; gap: 3px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; flex: 0 1 auto }
+.tab-strip::-webkit-scrollbar { display: none }
+.tab-item { display: inline-flex; align-items: center; gap: 7px; height: 32px; max-width: 210px; min-width: 104px; padding: 0 6px 0 11px; border: 1px solid transparent; border-bottom: 0; border-radius: 9px 9px 0 0; font-size: 12.5px; color: #4B5563; cursor: pointer; background: transparent; flex: none; transition: background .12s, color .12s }
+.tab-item:hover { background: #E5E7EB }
+.tab-item.active { background: #FFFFFF; color: var(--ink); font-weight: 600; border-color: var(--line); margin-bottom: -1px; height: 33px }
+.tab-item.dragging { opacity: .45 }
+.tab-item.drag-before { box-shadow: inset 2px 0 0 var(--blue) }
+.tab-item.drag-after { box-shadow: inset -2px 0 0 var(--blue) }
+.tab-item > svg { width: 14px; height: 14px; flex: none; color: var(--muted) }
+.tab-item.active > svg { color: var(--blue) }
+.tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0 }
+.tab-close { width: 20px; height: 20px; min-width: 20px; min-height: 20px; padding: 0; border: 0; background: transparent; border-radius: 5px; color: var(--muted); opacity: .7 }
+.tab-close:hover { background: #E5E7EB; color: var(--ink); opacity: 1 }
+.tab-close svg { width: 12px; height: 12px }
+.tab-add { width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; margin-bottom: 3px; border: 0; background: transparent; border-radius: 7px; color: #4B5563; flex: none }
+.tab-add:hover { background: #E5E7EB; color: var(--ink) }
+.tab-add svg { width: 15px; height: 15px }
+#tab-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; background: #FFFFFF }
+.tab-panel { height: 100%; overflow-y: auto; padding: 36px clamp(24px, 4vw, 68px) 64px }
+.tab-panel > * { max-width: 1030px; margin-inline: auto }
+.tab-panel.is-full { padding: 0; overflow: hidden }
+.tab-panel.is-full > .page-header { display: none }
+.tab-panel.is-full > .tab-view { max-width: none; margin: 0; height: 100%; gap: 0 }
+.tab-view { gap: 20px }
+.tab-view > h2, .tab-view > .split { margin: 8px 0 -8px }
+.tab-view > .back { align-self: flex-start; margin: -12px 0 0 -8px; color: #4b5563 }
 header, .split, .row, .flex, .toolbar, .path-input, .toggle, .drawer-head { display: flex; align-items: center; gap: 11px }
 .flex, .split, header { flex-wrap: wrap }
 header, .split, .drawer-head { justify-content: space-between }
@@ -179,10 +216,7 @@ button.icon-only { padding: 6px; min-width: 30px; min-height: 30px; border-radiu
 .picker-wrap { display: flex; flex-direction: column; gap: 6px; min-width: 0 }
 
 /* 「项目」多 Agent 群聊工作台 */
-body.is-projects main { padding: 0; height: 100dvh; overflow: hidden }
-body.is-projects main > #page-header { display: none }
-body.is-projects #view { max-width: none; margin: 0; height: 100dvh; gap: 0 }
-.proj-shell { --tree: 262px; display: flex; height: 100dvh; width: 100%; background: #FFFFFF; overflow: hidden }
+.proj-shell { --tree: 262px; display: flex; height: 100%; width: 100%; background: #FFFFFF; overflow: hidden }
 .proj-shell .resizer { position: relative; left: auto; top: auto; bottom: auto; width: 5px; flex: none; margin-left: -2px; margin-right: -3px; background: transparent; z-index: 4 }
 .proj-shell .resizer:hover { background: rgb(37 99 235 / 28%) }
 .proj-side { width: var(--tree); flex: none; border-right: 1px solid var(--line); background: #FAFAFB; display: flex; flex-direction: column; overflow: hidden }
@@ -213,7 +247,7 @@ body.is-projects #view { max-width: none; margin: 0; height: 100dvh; gap: 0 }
 .room-row:hover .room-ops { display: flex }
 .room-ops button { min-width: 24px; min-height: 24px; padding: 3px }
 
-.chat-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100dvh; background: #FFFFFF }
+.chat-pane { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; background: #FFFFFF }
 .chat-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--line); flex: none; background: #FFFFFF }
 .chat-head-meta { display: flex; flex-direction: column; min-width: 0 }
 .chat-title { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -338,8 +372,47 @@ body.is-projects #view { max-width: none; margin: 0; height: 100dvh; gap: 0 }
 .md-table { min-width: 0; width: 100%; border-collapse: collapse; font-size: 13px }
 .md-table th, .md-table td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: left }
 .md-table tr:last-child td { border-bottom: 0 }
-.md-link { color: var(--blue); text-decoration: underline; text-underline-offset: 2px }
+.md-link { color: var(--blue); text-decoration: underline; text-underline-offset: 2px; cursor: pointer }
+.md-link.is-file { color: #1D4ED8 }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0 }
+
+/* 新标签页与中央文件阅读器 */
+.nt-wrap { display: flex; flex-direction: column; gap: 22px; padding-top: 8px }
+.nt-head { display: flex; flex-direction: column; align-items: flex-start; gap: 8px }
+.nt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px }
+.nt-card { display: flex; flex-direction: column; align-items: flex-start; text-align: left; gap: 8px; padding: 18px; border-radius: 13px; border: 1px solid var(--line); background: #FFFFFF; cursor: pointer }
+.nt-card:hover { background: #F8FAFC; border-color: #CBD5E1 }
+.nt-icon { width: 34px; height: 34px; border-radius: 9px; background: #F3F4F6; color: var(--ink); display: grid; place-items: center }
+.nt-icon svg { width: 18px; height: 18px }
+
+.fv-shell { display: flex; flex-direction: column; height: 100%; width: 100%; background: #FFFFFF; overflow: hidden }
+.fv-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: #FAFAFB; flex: none; margin: 0 }
+.fv-meta { display: flex; align-items: center; gap: 10px; min-width: 0 }
+.fv-meta > svg { width: 18px; height: 18px; color: var(--blue); flex: none }
+.fv-title-wrap { display: flex; flex-direction: column; min-width: 0 }
+.fv-title { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.fv-path { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.fv-body { flex: 1; min-height: 0; overflow: auto; background: #FFFFFF }
+.fv-body.kind-pdf { overflow: hidden }
+.fv-md-doc { max-width: 920px; margin: 0 auto; padding: 28px clamp(20px, 4vw, 48px) 64px }
+.fv-banner { display: flex; align-items: center; gap: 8px; padding: 9px 14px; margin-bottom: 18px; background: #EFF6FF; color: #1E40AF; border: 1px solid #DBEAFE; border-radius: 9px; font-size: 12.5px }
+.fv-banner.warn { background: #FFFBEB; color: #92400E; border-color: #FDE68A; margin: 12px 16px 0 }
+.fv-code { font: 13px/1.65 "Cascadia Mono", Consolas, monospace; padding: 12px 0; min-width: max-content }
+.fv-code.is-wrap { min-width: 0 }
+.fv-line { display: flex; align-items: flex-start; padding-inline: 0 20px }
+.fv-line.is-hl { background: #FEF9C3 }
+.fv-ln { width: 56px; flex: none; text-align: right; padding-right: 14px; color: #9CA3AF; user-select: none }
+.fv-lc { flex: 1; white-space: pre; min-width: 0 }
+.fv-code.is-wrap .fv-lc { white-space: pre-wrap; overflow-wrap: anywhere }
+.tok-com { color: #6B7280; font-style: italic }
+.tok-str { color: #047857 }
+.tok-num { color: #B45309 }
+.tok-kw { color: #1D4ED8; font-weight: 500 }
+.fv-pdf { width: 100%; height: 100%; border: 0; display: block }
+.fv-img-wrap { min-height: 100%; display: grid; place-items: center; padding: 24px; background: #F8FAFC }
+.fv-img { max-width: 100%; max-height: calc(100dvh - 130px); object-fit: contain; border-radius: 8px; box-shadow: 0 4px 20px rgb(17 24 39 / 8%); cursor: zoom-in }
+.fv-img.is-full { max-width: none; max-height: none; cursor: zoom-out }
+.fv-binary, .fv-loading { padding: 48px 24px; display: flex; justify-content: center }
 #notice { position: fixed; bottom: 28px; left: 50%; transform: translateX(-50%); z-index: 3; color: white; background: var(--ink); border-radius: 9px; padding: 10px 18px; max-width: min(520px, 90vw); overflow-wrap: anywhere }
 #notice.error { background: #991b1b }
 
@@ -347,11 +420,8 @@ body.is-projects #view { max-width: none; margin: 0; height: 100dvh; gap: 0 }
 .replanning { color: #7C3AED; background: #F5F3FF }
 .waiting_review { color: #B45309; background: #FFFBEB }
 .skipped, .idle { color: #6B7280; background: #F3F4F6 }
-body.is-workflows main { padding: 0; height: 100dvh; overflow: hidden }
-body.is-workflows main > #page-header { display: none }
-body.is-workflows #view { max-width: none; margin: 0; height: 100dvh; gap: 0 }
-.wf-shell { --wf-asst: 320px; --wf-sess: 184px; display: flex; height: 100dvh; width: 100%; background: #FFFFFF; overflow: hidden }
-.wf-main { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100dvh; background: #F8FAFC }
+.wf-shell { --wf-asst: 320px; --wf-sess: 184px; display: flex; height: 100%; width: 100%; background: #FFFFFF; overflow: hidden }
+.wf-main { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; background: #F8FAFC }
 .wf-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; margin: 0; border-bottom: 1px solid var(--line); background: #FFFFFF; flex: none; flex-wrap: wrap }
 .wf-toolbar > .flex { gap: 6px; flex-wrap: nowrap }
 .wf-sel { max-width: 190px }
@@ -395,8 +465,8 @@ body.is-workflows #view { max-width: none; margin: 0; height: 100dvh; gap: 0 }
 .wf-zoom-pill { position: absolute; left: 14px; bottom: 14px; display: flex; align-items: center; gap: 2px; background: #FFFFFF; border: 1px solid var(--line); border-radius: 10px; padding: 3px 6px; box-shadow: 0 2px 10px rgb(17 24 39 / 6%) }
 .wf-zoom-val { font-size: 12px; font-variant-numeric: tabular-nums; min-width: 40px; text-align: center; color: #374151 }
 
-.wf-shell .wf-resizer { position: relative; left: auto; top: auto; bottom: auto; width: 5px; flex: none; margin-inline: -2px; background: transparent; z-index: 5 }
-.wf-shell .wf-resizer:hover { background: rgb(37 99 235 / 26%) }
+.wf-shell .wf-resizer, .asst-dock .wf-resizer { position: relative; left: auto; top: auto; bottom: auto; width: 5px; flex: none; margin-inline: -2px; background: transparent; z-index: 5 }
+.wf-shell .wf-resizer:hover, .asst-dock .wf-resizer:hover { background: rgb(37 99 235 / 26%) }
 .wf-asst-pane { width: var(--wf-asst); flex: none; position: static; border-left: 1px solid var(--line); border-right: 0; background: #FFFFFF; display: flex; flex-direction: column; padding: 0; overflow: hidden }
 .wf-sess-pane { width: var(--wf-sess); flex: none; position: static; border-left: 1px solid var(--line); border-right: 0; background: #FAFAFB; display: flex; flex-direction: column; padding: 0; overflow: hidden }
 .wf-shell.asst-closed .wf-asst-pane, .wf-shell.sess-closed .wf-sess-pane { display: none }

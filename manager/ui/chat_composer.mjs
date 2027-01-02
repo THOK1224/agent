@@ -113,6 +113,8 @@ export function create_chat_composer({
   let menu_open = false;
   let attach_menu_open = false;
   let user_picked_session = false;
+  let last_room_id = null;
+  let last_harness = default_target;
 
   const target_sel = pick(HARNESSES, default_target, '目标运行时');
   target_sel.className = 'ctl-select strong';
@@ -149,6 +151,33 @@ export function create_chat_composer({
     return [...by_ext.values()].sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
   }
 
+  function _resolve_default_session(room, h, rows) {
+    if (!room) return '';
+    // 1. 优先沿用该房间已记录的绑定会话
+    const bound = room.harness_sessions?.[h];
+    if (bound && (!rows.length || rows.some(r => r.external_id === bound))) return bound;
+    // 2. 从当前房间消息记录倒序查找该 Harness 最近使用的会话
+    const msgs = room.messages || [];
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      const m = msgs[i];
+      if (m?.harness === h && m?.external_session_id && rows.some(r => r.external_id === m.external_session_id)) {
+        return m.external_session_id;
+      }
+    }
+    // 3. 按工作区回退：有历史交流记录则选最后一次会话，从未发过消息则保持新建独立会话
+    return rows.length ? rows[0].external_id : '';
+  }
+
+  function _persist_session_binding(sid) {
+    const room = get_room?.();
+    const h = target_sel.value;
+    if (!room?.id || !sid) return;
+    room.harness_sessions = { ...(room.harness_sessions || {}), [h]: sid };
+    api(`${api_prefix}/${encodeURIComponent(room.id)}`, 'PUT', {
+      harness_sessions: { [h]: sid },
+    }).catch(() => { /* 持久化失败不阻塞当前选择 */ });
+  }
+
   function _render_session_menu() {
     const rows = _current_sessions();
     const current_hit = selected_session_id ? rows.find(r => r.external_id === selected_session_id) : null;
@@ -179,6 +208,7 @@ export function create_chat_composer({
           user_picked_session = true;
           menu_open = false;
           sess_menu.hidden = true;
+          _persist_session_binding(s.external_id);
           _render_session_menu();
         },
       }, el('span', 'sess-dd-item-title', _session_display_title(s)), el('span', 'sess-dd-item-time', _rel_time(s.updated_at)));
@@ -214,13 +244,16 @@ export function create_chat_composer({
   function sync_sessions({ reset_selection = false } = {}) {
     const room = get_room?.();
     const h = target_sel.value;
-    if (reset_selection) {
+    const room_id = room?.id || null;
+    const context_changed = room_id !== last_room_id || h !== last_harness;
+    last_room_id = room_id;
+    last_harness = h;
+    const rows = _current_sessions();
+    if (reset_selection || context_changed || !user_picked_session) {
       user_picked_session = false;
-      selected_session_id = room?.harness_sessions?.[h] || '';
-    } else if (!user_picked_session) {
-      selected_session_id = room?.harness_sessions?.[h] || '';
-    } else if (selected_session_id && !_current_sessions().some(s => s.external_id === selected_session_id)) {
-      selected_session_id = '';
+      selected_session_id = _resolve_default_session(room, h, rows);
+    } else if (selected_session_id && !rows.some(s => s.external_id === selected_session_id)) {
+      selected_session_id = _resolve_default_session(room, h, rows);
     }
     fast_tog.hidden = h !== 'codex';
     _render_session_menu();
@@ -396,6 +429,9 @@ export function create_chat_composer({
     _auto_grow(textarea);
     try {
       await on_send?.(payload);
+      // 发送完成后重新跟随最新会话，保证下一轮自动延续当前对话
+      user_picked_session = false;
+      sync_sessions();
     } catch (err) {
       textarea.value = prev_text;
       attachments = sent_attachments;

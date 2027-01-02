@@ -2,9 +2,14 @@
 export const HARNESSES = { codex: 'Codex', antigravity: 'Antigravity', dsh: 'DSH' };
 export const PRESETS = { fast: '极速 · fast', default: '默认 · default', strict: '严格 · strict' };
 export const State = { settings: {}, tasks: [], approvals: [], sessions: [], swarms: [], workflows: [], projects: [], rooms: [], models: {}, cwd: '', active: '', active_room: null, active_workflow: null };
-export const view = document.querySelector('#view');
-export const actions = document.querySelector('#actions');
+export let view = document.querySelector('#view');
+export let actions = document.querySelector('#actions');
 export const drawer = document.querySelector('#drawer');
+
+export function set_mount(next_view, next_actions) {
+  view = next_view;
+  actions = next_actions;
+}
 let Token;
 let NoticeTimer;
 

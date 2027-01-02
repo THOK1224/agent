@@ -130,6 +130,8 @@ function _dsh_card(data, range_label) {
  * @brief  渲染「用量管理」视图
  */
 export function usage_view(signal) {
+  const mount_view = view;
+  const mount_actions = actions;
   const now_day = new Date().toISOString().slice(0, 10);
   let cur_window = 'today';
   let custom_from = now_day;
@@ -148,7 +150,7 @@ export function usage_view(signal) {
 
   const body = stack(small('正在读取三家本地用量与额度记录…'));
   const refresh_btn = button('刷新数据', () => load(true).then(() => note('已刷新用量与额度')), '', 'refresh');
-  actions.append(refresh_btn);
+  mount_actions.append(refresh_btn);
 
   function render_seg() {
     seg.replaceChildren(...[
@@ -186,6 +188,6 @@ export function usage_view(signal) {
   }
 
   render_seg();
-  view.append(el('div', 'usage-toolbar', seg, custom_bar), body);
+  mount_view.append(el('div', 'usage-toolbar', seg, custom_bar), body);
   run(() => load(false));
 }

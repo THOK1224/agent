@@ -247,6 +247,8 @@ function _sessions(h, cwd, live) {
 }
 
 export function workspaces(signal) {
+  const mount_view = view;
+  const mount_actions = actions;
   const cwd = input('输入项目绝对路径，查询三家会话', State.cwd);
   cwd.setAttribute('aria-label', '工作区目录');
   cwd.setAttribute('list', 'paths');
@@ -289,8 +291,8 @@ export function workspaces(signal) {
   cwd.onkeydown = e => { if (e.key === 'Enter') lookup.click(); };
   status.onchange = draw;
   const reset = button('全部项目', () => { State.cwd = cwd.value = ''; draw(); }, 'ghost');
-  actions.append(button('新建任务', () => _create(cwd.value.trim()), 'primary', 'plus'));
-  view.append(el('div', 'toolbar', el('label', 'path-input', icon('folder'), cwd), lookup, reset, status), paths, projects);
+  mount_actions.append(button('新建任务', () => _create(cwd.value.trim()), 'primary', 'plus'));
+  mount_view.append(el('div', 'toolbar', el('label', 'path-input', icon('folder'), cwd), lookup, reset, status), paths, projects);
   document.addEventListener('hub', ({ detail }) => {
     if (detail.kind === 'workspace') cwd.value = State.cwd;
     if (['tasks', 'sessions', 'snapshot', 'workspace'].includes(detail.kind)) draw();
@@ -300,6 +302,8 @@ export function workspaces(signal) {
 
 /* === 【第 4 层】审批与 Swarm 看板区 === */
 export function approvals(signal) {
+  const mount_view = view;
+  const mount_actions = actions;
   const notifications = toggle('桌面通知', State.notifications && globalThis.Notification?.permission === 'granted');
   const check = notifications.firstChild;
   check.onchange = () => run(async () => {
@@ -310,7 +314,7 @@ export function approvals(signal) {
     State.notifications = check.checked;
     localStorage.setItem('hub-notifications', String(check.checked));
   }, check);
-  actions.append(notifications);
+  mount_actions.append(notifications);
   function _questionnaire_card(row, task) {
     const questions = row.payload_json?.questions || [];
     const answers = {};
@@ -409,7 +413,7 @@ export function approvals(signal) {
       }, 'primary')),
     ));
     const all = [...cards, ...paused_cards];
-    view.replaceChildren(...(all.length ? all : [empty('暂无待审批请求', '收到新的请求或决策问卷后，数量会自动更新。', 'check')]));
+    mount_view.replaceChildren(...(all.length ? all : [empty('暂无待审批请求', '收到新的请求或决策问卷后，数量会自动更新。', 'check')]));
   }
   document.addEventListener('hub', ({ detail }) => {
     if (detail.kind.startsWith('approval.') || detail.kind === 'snapshot') draw();
@@ -418,7 +422,9 @@ export function approvals(signal) {
 }
 
 export function swarms(signal) {
-  actions.append(button('新建 Swarm', _launch, 'primary', 'plus'));
+  const mount_view = view;
+  const mount_actions = actions;
+  mount_actions.append(button('新建 Swarm', _launch, 'primary', 'plus'));
   const menu = pick({}, '', '选择 Swarm');
   const overview = stack();
   const messages = el('div', 'messages');
@@ -444,11 +450,11 @@ export function swarms(signal) {
   }
   function draw(selected = menu.value) {
     if (!State.swarms.length) {
-      view.replaceChildren(empty('还没有 Swarm', '添加多个 worker，并行处理同一工作区的任务。', 'cluster',
+      mount_view.replaceChildren(empty('还没有 Swarm', '添加多个 worker，并行处理同一工作区的任务。', 'cluster',
         button('新建 Swarm', _launch, '', 'plus')));
       return;
     }
-    if (!menu.isConnected) view.replaceChildren(menu, overview, chat);
+    if (!menu.isConnected) mount_view.replaceChildren(menu, overview, chat);
     menu.replaceChildren(...State.swarms.map(g => new Option(g.title || g.id, g.id)));
     if (State.swarms.some(g => g.id === selected)) menu.value = selected;
     const group = State.swarms.find(g => g.id === menu.value);

@@ -74,19 +74,23 @@ function _text(value) {
 
 export function read_transcript(home, id) {
   if (!/^[\w-]+$/.test(id)) throw new Error('无效的会话 ID');
-  const file = path.join(home, 'antigravity/brain', id, '.system_generated/logs/transcript.jsonl');
-  if (!fs.existsSync(file)) return '';
-  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/).reverse()) {
-    if (!line) continue;
-    try {
-      const item = JSON.parse(line);
-      if (item.status !== 'DONE') continue;
-      if (item.type === 'PLANNER_RESPONSE' || [item.role, item.type, item.message?.role].some(
-        role => role?.toLowerCase() === 'assistant')) {
-        const text = _text(item);
-        if (text) return text;
-      }
-    } catch { /* 最后一帧可能未写完 */ }
+  const logs_dir = path.join(home, 'antigravity/brain', id, '.system_generated/logs');
+  const full_file = path.join(logs_dir, 'transcript_full.jsonl');
+  const compact_file = path.join(logs_dir, 'transcript.jsonl');
+  for (const file of [full_file, compact_file]) {
+    if (!fs.existsSync(file)) continue;
+    for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/).reverse()) {
+      if (!line) continue;
+      try {
+        const item = JSON.parse(line);
+        if (item.status !== 'DONE') continue;
+        if (item.type === 'PLANNER_RESPONSE' || [item.role, item.type, item.message?.role].some(
+          role => role?.toLowerCase() === 'assistant')) {
+          const text = _text(item);
+          if (text) return text;
+        }
+      } catch { /* 最后一帧可能未写完 */ }
+    }
   }
   return '';
 }

@@ -236,7 +236,7 @@ function _render_single_msg(msg, opts) {
 
   const body = msg.status === 'failed'
     ? el('pre', 'danger', msg.error || msg.content || '执行失败')
-    : render_markdown(msg.content || '(无文本回复)');
+    : render_markdown(msg.content || '(无文本回复)', { base_dir: opts.base_dir });
 
   return el('div', 'chat-msg assistant',
     el('span', 'avatar chat-avatar ' + h, icon(h)),
@@ -249,13 +249,14 @@ function _render_single_msg(msg, opts) {
 export function render_chat_messages(container, {
   room_id = null,
   api_prefix = 'rooms',
+  base_dir = '',
   messages = [],
   pending_tasks = [],
   optimistic_tasks = [],
   on_open_task = null,
   on_undo = null,
 } = {}) {
-  const opts = { room_id, api_prefix, on_open_task, on_undo };
+  const opts = { room_id, api_prefix, base_dir, on_open_task, on_undo };
   const nodes = messages.map(m => _render_single_msg(m, opts));
   const seen_ids = new Set();
   for (const t of [...pending_tasks, ...optimistic_tasks]) {

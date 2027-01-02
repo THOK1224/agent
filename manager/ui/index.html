@@ -44,6 +44,11 @@
     <symbol id="paperclip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
     <symbol id="chevron-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
     <symbol id="stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6M16 6l6 6-6 6"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="wrap" viewBox="0 0 24 24"><path d="M3 6h18M3 12h15a3 3 0 0 1 0 6h-4m0 0 2-2m-2 2 2 2M3 18h7"/></symbol>
+    <symbol id="document" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></symbol>
   </svg>
   <aside id="nav-side">
     <div class="brand"><span><svg><use href="#hub"/></svg></span>Agent-Hub</div>
@@ -63,8 +68,17 @@
   </aside>
   <div class="resizer" id="nav-resizer" title="拖拽调整导航栏宽度（拖窄自动关闭）"></div>
   <main>
-    <header id="page-header"><div class="head-left"><button id="toggle-nav" type="button" class="ghost icon-only" title="展开/收起导航栏" aria-label="展开或收起导航栏"><svg><use href="#sidebar"/></svg></button><div><h1></h1><p id="intro"></p></div></div><div id="actions" class="flex"></div></header>
-    <div id="view" class="stack" aria-label="视图内容"></div>
+    <div id="center-pane">
+      <div id="tab-bar" role="tablist" aria-label="标签页"></div>
+      <div id="tab-stage">
+        <section id="tab-default-panel" class="tab-panel">
+          <header id="page-header" class="page-header"><div class="head-left"><button id="toggle-nav" type="button" class="ghost icon-only" title="展开/收起导航栏" aria-label="展开或收起导航栏"><svg><use href="#sidebar"/></svg></button><div><h1></h1><p id="intro"></p></div></div><div id="actions" class="flex"></div></header>
+          <div id="view" class="stack tab-view" aria-label="视图内容"></div>
+        </section>
+      </div>
+    </div>
+    <div id="dock-resizer" class="resizer wf-resizer" hidden></div>
+    <div id="assistant-dock" class="asst-dock" hidden></div>
     <noscript>请启用 JavaScript 以使用控制台。</noscript>
   </main>
   <dialog id="drawer"></dialog>

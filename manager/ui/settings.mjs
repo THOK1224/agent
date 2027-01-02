@@ -54,6 +54,7 @@ function _rule_editor(category, rule, reload) {
 }
 
 export function permissions(signal, section) {
+  const mount_view = view;
   const category = Object.hasOwn(CATEGORIES, section) ? section : null;
   let revision = 0;
   async function draw() {
@@ -77,7 +78,7 @@ export function permissions(signal, section) {
         return el('div', 'row rule', action, el('div', 'grow', el('code', '', rule.pattern), small(_scope(rule.scope)),
           rule.note && small(rule.note)), flex(button('编辑', () => _rule_editor(category, rule, draw), 'ghost'), remove));
       });
-      view.replaceChildren(el('a', { href: '#permissions', className: 'back' }, icon('back'), '返回'),
+      mount_view.replaceChildren(el('a', { href: '#permissions', className: 'back' }, icon('back'), '返回'),
         split(heading(CATEGORIES[category][0]), button('添加', () => _rule_editor(category, null, draw), 'primary', 'plus')),
         small(CATEGORIES[category][1]), rows.length ? card(rows) : empty('暂无规则', '未配置规则时使用权限档位。', 'shield'));
       return;
@@ -117,7 +118,7 @@ export function permissions(signal, section) {
     const entries = Object.entries(CATEGORIES).map(([key, [title, hint, symbol]]) =>
       el('a', { className: 'row drill', href: '#permissions/' + key }, icon(symbol), el('div', 'grow', title, small(hint)),
         el('span', 'pill', rules.filter(r => r.category === key).length), icon('next')));
-    view.replaceChildren(card(line('默认权限档位', '极速自动允许，默认询问高风险操作，严格逐项询问。', preset)),
+    mount_view.replaceChildren(card(line('默认权限档位', '极速自动允许，默认询问高风险操作，严格逐项询问。', preset)),
       heading('运行时覆写'), card(per_harness), split(heading('工作区覆写'), add),
       per_dir.length ? card(per_dir) : small('暂无工作区覆写。工作区设置优先于运行时设置。'),
       heading('细粒度规则'), small('拒绝规则优先，其余规则按匹配模式的具体程度生效。'), card(entries));
@@ -130,6 +131,8 @@ export function permissions(signal, section) {
 
 /* === 【第 2 层】资产清单与能力目录区 === */
 export async function assets(signal) {
+  const mount_view = view;
+  const mount_actions = actions;
   const report = stack();
   let revision = 0;
   async function draw() {
@@ -153,7 +156,7 @@ export async function assets(signal) {
           el('p', '', list?.join('、') || '无条目')));
       return card(brand(h), content, item.error && small(item.error));
     });
-    view.replaceChildren(report, split(heading('清单分配'), button('编辑 registry.yaml', edit)),
+    mount_view.replaceChildren(report, split(heading('清单分配'), button('编辑 registry.yaml', edit)),
       el('div', 'table-wrap', table), heading('能力目录'), el('div', 'three', entries));
   }
   async function edit() {
@@ -184,7 +187,7 @@ export async function assets(signal) {
       if (sync) await draw();
     } catch (err) { report.replaceChildren(el('pre', 'danger', err.message)); }
   }
-  actions.append(button('状态检查', () => check(false), '', 'check'), button('立即同步', () => check(true), 'primary', 'refresh'));
+  mount_actions.append(button('状态检查', () => check(false), '', 'check'), button('立即同步', () => check(true), 'primary', 'refresh'));
   await draw();
 }
 
@@ -195,6 +198,8 @@ function _health(title, description, ok) {
 }
 
 export async function network(signal) {
+  const mount_view = view;
+  const mount_actions = actions;
   const [{ network: config, defaults }] = await Promise.all([api('settings'), ensure_models()]);
   if (signal.aborted) return;
   const mode = pick({ follow_system: '跟随系统', manual: '手动', direct: '直连' }, config.mode || 'follow_system', '代理模式');
@@ -229,7 +234,7 @@ export async function network(signal) {
           _health(HARNESSES[h] + (h === 'antigravity' ? ' · agy CLI' : ''), runtimes[h].bin, runtimes[h].exists))));
     } catch (err) { result.replaceChildren(el('pre', 'danger', err.message)); }
   }, '', 'pulse');
-  actions.append(button('保存设置', async () => {
+  mount_actions.append(button('保存设置', async () => {
     const url = URL.parse(proxy.value.trim());
     if (mode.value === 'manual' && (!url || !['http:', 'https:'].includes(url.protocol))) {
       throw new Error('请填写 HTTP 或 HTTPS 代理地址');
@@ -245,7 +250,7 @@ export async function network(signal) {
     await _save({ network, defaults: next });
     result.replaceChildren();
   }, 'primary'));
-  view.replaceChildren(heading('Clash 代理'), card(line('代理模式', '直连模式会清除所有运行时的代理变量。', mode), manual, routing),
+  mount_view.replaceChildren(heading('Clash 代理'), card(line('代理模式', '直连模式会清除所有运行时的代理变量。', mode), manual, routing),
     card(field('NO_PROXY 附加列表', bypass), small('localhost、127.0.0.1、::1、私网地址段和 <local> 始终直连。')),
     heading('运行时默认值'), card(rows, line('优先服务', '仅影响 Codex 的服务层级。', fast)),
     split(heading('健康诊断'), doctor), result);

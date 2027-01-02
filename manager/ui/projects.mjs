@@ -5,7 +5,7 @@
  *******************************************************************************
  */
 import { State, api, run, el, icon, note, button, flex, stack, small,
-  field, input, show_modal, workspace_picker, ensure_models, drawer } from './common.mjs';
+  field, input, show_modal, workspace_picker, ensure_models, drawer, view } from './common.mjs';
 import { render_chat_messages } from './chat_stream.mjs';
 import { create_chat_composer } from './chat_composer.mjs';
 
@@ -76,11 +76,11 @@ function _rename_modal(room, on_done) {
  *
  * ==========================================================================*/
 
-export async function projects_view(signal, room_param, { open_task, toggle_nav, set_max, is_max }) {
+export async function projects_view(signal, room_param, { open_task, toggle_nav, set_max, is_max, set_title }) {
+  const view_root = view;
   await ensure_models();
   if (signal.aborted) return;
 
-  const view_root = document.querySelector('#view');
   const shell = el('div', 'proj-shell');
   const side = el('section', 'proj-side');
   const tree_resizer = el('div', { className: 'resizer', title: '拖拽调整项目栏宽度（拖窄自动关闭）' });
@@ -343,11 +343,13 @@ export async function projects_view(signal, room_param, { open_task, toggle_nav,
       header_title.textContent = '选择一个项目或新建会话';
       header_cwd.textContent = '';
       header_ws_link.hidden = true;
+      set_title?.('项目');
       return;
     }
     header_title.textContent = current_room.title || '新会话';
     header_cwd.textContent = current_room.cwd;
     header_ws_link.hidden = false;
+    set_title?.(current_room.title || '项目');
   }
 
   function draw_chat(scroll_bottom = false) {
@@ -365,6 +367,7 @@ export async function projects_view(signal, room_param, { open_task, toggle_nav,
     const count = render_chat_messages(stream, {
       room_id: current_room.id,
       api_prefix: 'rooms',
+      base_dir: current_room.cwd || '',
       messages: room_messages,
       pending_tasks: pending,
       optimistic_tasks,

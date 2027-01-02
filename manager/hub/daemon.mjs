@@ -28,6 +28,7 @@ import { workflow_templates, list_workflows, get_workflow, create_workflow, save
   update_assistant_room, delete_assistant_room, create_workflow_engine } from './workflows.mjs';
 import { list_cache, read_cache_item, delete_cache_item, clear_cache } from './cache.mjs';
 import { get_usage_report } from './usage.mjs';
+import { read_local_file, stream_raw_file, open_external_url, open_external_file } from './file_viewer.mjs';
 
 const MANAGER = path.resolve(import.meta.dirname, '..');
 const REGISTRY = path.resolve(MANAGER, '../registry.yaml');
@@ -293,7 +294,7 @@ function _static(res, pathname) {
   const file = path.join(MANAGER, 'ui', name);
   if (!fs.existsSync(file)) return _json(res, 404, { error: '资源不存在' });
   res.writeHead(200, { 'content-type': types[path.extname(name)],
-    'content-security-policy': "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" });
+    'content-security-policy': "default-src 'self'; img-src 'self' data: blob:; frame-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" });
   res.end(fs.readFileSync(file));
 }
 
@@ -339,6 +340,15 @@ function _routes({ db, registry, registry_path, info, engine, workflows, factori
       case 'GET /api/models': return _query('models', registry, settings(), target, undefined, factories, query.get('refresh') === '1');
       case 'POST /api/fs/pick-folder': return _pick_folder(data.initial_dir);
       case 'POST /api/fs/pick-files': return _pick_files(data.initial_dir);
+      case 'GET /api/fs/read': {
+        const result = read_local_file(query.get('path'), { base_dir: query.get('base_dir') || '' });
+        if (result.kind === 'pdf' || result.kind === 'image') {
+          result.raw_url = `/api/fs/raw?path=${encodeURIComponent(result.path)}&token=${encodeURIComponent(info.token)}`;
+        }
+        return result;
+      }
+      case 'POST /api/fs/open-url': return open_external_url(data.url);
+      case 'POST /api/fs/open-external': return open_external_file(data.path, { reveal: Boolean(data.reveal), base_dir: data.base_dir || '' });
       case 'GET /api/projects': return list_projects(db.home, registry, db);
       case 'POST /api/projects': {
         const proj = create_project(db.home, data);
@@ -767,6 +777,10 @@ export async function serve(options = {}) {
         const [, , , scope, room_id, filename] = pathname.split('/');
         return _serve_attachment(res, db.home, scope, room_id, filename);
       }
+      if (method === 'GET' && pathname === '/api/fs/raw') {
+        if (searchParams.get('token') !== info.token) return _json(res, 403, { error: '拒绝访问' });
+        return stream_raw_file(res, searchParams.get('path'), { base_dir: searchParams.get('base_dir') || '' });
+      }
       if (method === 'GET' && pathname === '/api/events') {
         res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive' });
         res.write(': connected\n\n');
@@ -785,6 +799,7 @@ export async function serve(options = {}) {
     for (const res of streams) res.end();
     streams.clear();
     const done = new Promise(resolve => server.close(resolve));
+    server.closeAllConnections?.();
     workflows?.close();
     await engine.close();
     await done;
