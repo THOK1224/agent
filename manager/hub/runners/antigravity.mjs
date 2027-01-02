@@ -91,6 +91,41 @@ export function read_transcript(home, id) {
   return '';
 }
 
+function _read_progress(home, id) {
+  if (!/^[\w-]+$/.test(String(id || ''))) return { steps: 0, stage: 'thinking', preview: '' };
+  const file = path.join(home, 'antigravity/brain', id, '.system_generated/logs/transcript.jsonl');
+  if (!fs.existsSync(file)) return { steps: 0, stage: 'thinking', preview: '' };
+  try {
+    const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean);
+    const steps = Math.max(0, lines.length - 1);
+    let stage = 'thinking';
+    let preview = '';
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      try {
+        const item = JSON.parse(lines[i]);
+        if (item.type === 'PLANNER_RESPONSE') {
+          const text = _text(item).trim();
+          if (text) {
+            stage = 'generating';
+            preview = text.slice(-260);
+            break;
+          }
+          stage = 'thinking';
+          break;
+        }
+        if (item.type === 'GENERIC' || item.type === 'TOOL_USE' || item.tool_name || item.toolName) {
+          stage = 'tool';
+          preview = String(item.tool_name || item.toolName || '').trim();
+          break;
+        }
+      } catch { /* 最后一帧可能未写完 */ }
+    }
+    return { steps, stage, preview };
+  } catch {
+    return { steps: 0, stage: 'thinking', preview: '' };
+  }
+}
+
 export function create_antigravity(options = {}) {
   const home = options.home || options.registry?.harnesses?.antigravity?.home || path.join(os.homedir(), '.gemini');
   const env = options.env || process.env;
@@ -164,14 +199,22 @@ export function create_antigravity(options = {}) {
     const id = created.conversationId || created.conversation?.id || created.conversation?.conversationId || created.id;
     if (!id) throw new Error('Desktop 未返回会话 ID');
     options.on_session?.(id, project_id);
+    options.on_event?.('antigravity/progress', { run_state: 'RUN_STATE_RUNNING', steps: 0, stage: 'connected', preview: '' });
     if (task.ephemeral_native) {
       await call('UpdateConversation', { conversationId: id, annotations: { archived: true } }).catch(() => {});
     }
     try {
       let retries = 0;
+      let last_sig = '';
       for (;;) {
         const response = await call('GetConversation', { conversationId: id });
         const state = (response.conversation || response).state;
+        const progress = _read_progress(home, id);
+        const sig = `${state?.runState || ''}|${progress.steps}|${progress.stage}|${progress.preview.slice(-60)}`;
+        if (sig !== last_sig) {
+          last_sig = sig;
+          options.on_event?.('antigravity/progress', { run_state: state?.runState || '', ...progress });
+        }
         if (state?.runState === 'RUN_STATE_IDLE') {
           const result = read_transcript(home, id);
           if (result) return { result, project_id, external_session_id: id, backend: 'desktop',
@@ -192,5 +235,7 @@ export function create_antigravity(options = {}) {
     child?.kill();
   }
   return { run, call, stop, close: stop, list: params => call('ListConversations', params),
-    update: params => call('UpdateConversation', params) };
+    update: params => call('UpdateConversation', params),
+    rename: (id, title) => call('UpdateConversation', { conversationId: id, title }),
+    remove: id => call('DeleteConversation', { conversationId: id }) };
 }

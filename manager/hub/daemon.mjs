@@ -11,15 +11,16 @@ import { ALL_HARNESSES, ALL_SCOPES, check_all_status, resolve_mcp_for_harness,
 import { sync_registry } from '../cli.mjs';
 import { load_yaml_file, backup_file } from '../fs_utils.mjs';
 import { data_dir, open_db } from './db.mjs';
-import { create_engine } from './engine.mjs';
+import { create_engine, derive_session_title } from './engine.mjs';
 import { worktree_diff } from './worktree.mjs';
 import { validate_rule } from './permissions.mjs';
 import { diagnose_network } from './network.mjs';
 import { create_codex } from './runners/codex.mjs';
-import { create_dsh } from './runners/dsh.mjs';
+import { create_dsh, cleanup_dsh_session } from './runners/dsh.mjs';
 import { create_antigravity, project_id_for } from './runners/antigravity.mjs';
 import { list_projects, create_project, delete_project, create_room, list_rooms, get_room,
-  update_room, delete_room } from './rooms.mjs';
+  update_room, delete_room, preview_undo_room, undo_room_to_message, save_room_attachment,
+  unbind_session_from_rooms } from './rooms.mjs';
 import { workflow_templates, list_workflows, get_workflow, create_workflow, save_workflow,
   delete_workflow, list_workspace_assistant_rooms, create_workspace_assistant_room,
   get_workspace_assistant_room, update_workspace_assistant_room, delete_workspace_assistant_room,
@@ -115,13 +116,70 @@ function _pick_folder(initial_dir = '') {
   });
 }
 
+const ATT_TYPES = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp',
+  '.gif': 'image/gif', '.bmp': 'image/bmp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf',
+  '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.json': 'application/json; charset=utf-8',
+};
+
+function _pick_files(initial_dir = '') {
+  if (process.platform !== 'win32') return Promise.resolve({ cancelled: true, files: [], error: '仅 Windows 支持原生文件选择' });
+  const safe_init = String(initial_dir || '').replace(/'/g, "''");
+  const ps = [
+    'Add-Type -AssemblyName System.Windows.Forms',
+    '[System.Windows.Forms.Application]::EnableVisualStyles()',
+    '$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; Width = 0; Height = 0; ShowInTaskbar = $false; StartPosition = "Manual"; Location = New-Object System.Drawing.Point(-32000, -32000) }',
+    '$owner.Show()',
+    '$dlg = New-Object System.Windows.Forms.OpenFileDialog',
+    '$dlg.Title = "选择要附加的文件或图片"',
+    '$dlg.Multiselect = $true',
+    safe_init ? `if (Test-Path -LiteralPath '${safe_init}') { $dlg.InitialDirectory = '${safe_init}' }` : '',
+    '$res = $dlg.ShowDialog($owner)',
+    '$owner.Close(); $owner.Dispose()',
+    'if ($res -eq [System.Windows.Forms.DialogResult]::OK) { $dlg.FileNames | ForEach-Object { Write-Output $_ } }',
+  ].filter(Boolean).join('; ');
+  return new Promise(resolve => {
+    execFile('powershell.exe', ['-NoProfile', '-STA', '-Command', ps], { windowsHide: true, timeout: 120000 }, (err, stdout) => {
+      if (err) return resolve({ cancelled: true, files: [], error: err.message });
+      const paths = String(stdout || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const files = paths.filter(p => fs.existsSync(p)).map(p => {
+        const ext = path.extname(p).toLowerCase();
+        const is_image = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg'].includes(ext);
+        return {
+          id: 'att-' + randomUUID().slice(0, 8),
+          name: path.basename(p),
+          path: path.resolve(p),
+          size: fs.statSync(p).size,
+          mime: ATT_TYPES[ext] || 'application/octet-stream',
+          is_image,
+        };
+      });
+      resolve({ files, cancelled: !files.length });
+    });
+  });
+}
+
+function _serve_attachment(res, home, scope, room_id, filename) {
+  if (!['brain', 'assistant-rooms'].includes(scope) || !/^[\w-]+$/.test(room_id)) {
+    return _json(res, 404, { error: '附件不存在' });
+  }
+  const safe_file = path.basename(decodeURIComponent(filename || ''));
+  if (!safe_file || safe_file === '.' || safe_file === '..') return _json(res, 404, { error: '附件不存在' });
+  const root = path.resolve(home, scope, room_id, 'artifacts');
+  const full = path.resolve(root, safe_file);
+  if (!full.startsWith(root + path.sep) || !fs.existsSync(full)) return _json(res, 404, { error: '附件不存在' });
+  const ext = path.extname(full).toLowerCase();
+  res.writeHead(200, { 'content-type': ATT_TYPES[ext] || 'application/octet-stream', 'x-content-type-options': 'nosniff' });
+  res.end(fs.readFileSync(full));
+}
+
 /* === 【第 1 层】请求与查询区 === */
 async function _body(req) {
   const chunks = [];
   let length = 0;
   for await (const chunk of req) {
     length += chunk.length;
-    if (length > 4 * 1024 * 1024) throw new Error('请求体过大');
+    if (length > 24 * 1024 * 1024) throw new Error('请求体过大');
     chunks.push(chunk);
   }
   const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
@@ -235,7 +293,7 @@ function _static(res, pathname) {
   const file = path.join(MANAGER, 'ui', name);
   if (!fs.existsSync(file)) return _json(res, 404, { error: '资源不存在' });
   res.writeHead(200, { 'content-type': types[path.extname(name)],
-    'content-security-policy': "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" });
+    'content-security-policy': "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'" });
   res.end(fs.readFileSync(file));
 }
 
@@ -280,6 +338,7 @@ function _routes({ db, registry, registry_path, info, engine, workflows, factori
       });
       case 'GET /api/models': return _query('models', registry, settings(), target, undefined, factories, query.get('refresh') === '1');
       case 'POST /api/fs/pick-folder': return _pick_folder(data.initial_dir);
+      case 'POST /api/fs/pick-files': return _pick_files(data.initial_dir);
       case 'GET /api/projects': return list_projects(db.home, registry, db);
       case 'POST /api/projects': {
         const proj = create_project(db.home, data);
@@ -296,7 +355,14 @@ function _routes({ db, registry, registry_path, info, engine, workflows, factori
       case 'GET /api/sessions': {
         const cwd = query.get('cwd');
         if (cwd && !path.isAbsolute(cwd)) throw new Error('需要绝对路径');
-        const sessions = db.sessions.list().filter(s => (!cwd || !path.relative(s.cwd, cwd)) && (!target || s.harness === target));
+        const sessions = db.sessions.list().map(s => {
+          if (s.title && s.title.trim()) return s;
+          const task = s.last_task_id ? db.tasks.get(s.last_task_id) : null;
+          const fallback = task
+            ? derive_session_title(task, db.home)
+            : derive_session_title({ to_harness: s.harness, prompt: '', created_at: s.updated_at }, db.home);
+          return db.sessions.update(s.id, { title: fallback });
+        }).filter(s => (!cwd || !path.relative(s.cwd, cwd)) && (!target || s.harness === target));
         const live = cwd && query.get('live') !== 'false' ? await _query('sessions', registry, settings(), target, cwd, factories) : {};
         return { sessions, live };
       }
@@ -425,6 +491,21 @@ function _routes({ db, registry, registry_path, info, engine, workflows, factori
       if (action === 'messages' && method === 'POST') {
         return workflows.send_workspace_assistant_message(id, data);
       }
+      if (action === 'attachments' && method === 'POST') {
+        return save_room_attachment(db.home, id, data, { base_dir: path.join(db.home, 'assistant-rooms') });
+      }
+      if (action === 'undo-preview' && method === 'GET') {
+        return preview_undo_room(db.home, id, Number(query.get('seq')), { base_dir: path.join(db.home, 'assistant-rooms') });
+      }
+      if (action === 'undo' && method === 'POST') {
+        engine.stop_room_tasks(id);
+        const res = undo_room_to_message(db.home, id, Number(data.seq), {
+          restore_files: Boolean(data.restore_files),
+          base_dir: path.join(db.home, 'assistant-rooms'),
+        });
+        emit('workflow.assistant.room', res.room);
+        return res;
+      }
     }
     if (group === 'workflows' && id === 'runs' && action) {
       if (!sub_id && method === 'GET') return workflows.get_run(action);
@@ -514,6 +595,67 @@ function _routes({ db, registry, registry_path, info, engine, workflows, factori
         emit('settings.updated', { key: 'projects' });
         return res;
       }
+      if (group === 'sessions' && !action) {
+        const row = db.sessions.get(id);
+        if (!row) throw Object.assign(new Error('会话不存在'), { status: 404 });
+        if (method === 'PUT') {
+          const title = String(data.title || '').trim().slice(0, 120);
+          if (!title) throw new Error('会话名称不能为空');
+          const updated = db.sessions.update(id, { title });
+          let native_renamed = false;
+          try {
+            const client_factory = factories?.[row.harness] || ({ codex: create_codex, antigravity: create_antigravity, dsh: create_dsh })[row.harness];
+            if (row.harness !== 'dsh' && client_factory && row.external_id) {
+              const runner = client_factory({ registry, settings: settings(), cwd: row.cwd });
+              try {
+                if (runner?.rename) { await runner.rename(row.external_id, title); native_renamed = true; }
+              } finally { runner?.close?.(); }
+            }
+          } catch { /* 原生端重命名失败不阻塞本地记录更新 */ }
+          emit('sessions.updated', { id, action: 'renamed', title });
+          return { ...updated, native_renamed };
+        }
+        if (method === 'DELETE') {
+          const delete_native = data.delete_native !== false && query.get('delete_native') !== '0';
+          let native_deleted = false;
+          let native_error = null;
+          if (delete_native && row.external_id) {
+            try {
+              const custom_factory = factories?.[row.harness];
+              if (custom_factory) {
+                const runner = custom_factory({ registry, settings: settings(), cwd: row.cwd });
+                try {
+                  if (runner?.remove) { await runner.remove(row.external_id); native_deleted = true; }
+                } finally { runner?.close?.(); }
+              } else if (row.harness === 'dsh') {
+                const dsh_home = registry?.harnesses?.dsh?.home || path.join(process.env.USERPROFILE || process.env.HOME || '', '.dsh');
+                native_deleted = cleanup_dsh_session(dsh_home, row.external_id);
+              } else {
+                const client_factory = row.harness === 'codex' ? create_codex : create_antigravity;
+                const runner = client_factory({ registry, settings: settings(), cwd: row.cwd });
+                try {
+                  if (runner?.remove) { await runner.remove(row.external_id); native_deleted = true; }
+                } finally { runner?.close?.(); }
+              }
+            } catch (err) {
+              native_error = err.message;
+            }
+          }
+          const unbound = unbind_session_from_rooms(db.home, row.harness, row.external_id);
+          db.sessions.delete(id);
+          for (const item of unbound) {
+            try {
+              if (item.assistant) {
+                emit('workflow.assistant.room', get_workspace_assistant_room(db.home, item.id));
+              } else {
+                emit('room.updated', get_room(db.home, item.id));
+              }
+            } catch { /* 忽略已删除房间 */ }
+          }
+          emit('sessions.updated', { id, action: 'deleted', harness: row.harness, external_id: row.external_id });
+          return { deleted: id, native_deleted, native_error, unbound_rooms: unbound.map(u => u.id) };
+        }
+      }
       if (group === 'rooms') {
         if (!action && method === 'GET') return get_room(db.home, id, { limit: Number(query.get('limit')) || undefined });
         if (!action && method === 'PUT') {
@@ -524,6 +666,18 @@ function _routes({ db, registry, registry_path, info, engine, workflows, factori
         if (!action && method === 'DELETE') {
           const res = delete_room(db.home, id);
           emit('room.updated', { id, deleted: true });
+          return res;
+        }
+        if (action === 'attachments' && method === 'POST') {
+          return save_room_attachment(db.home, id, data);
+        }
+        if (action === 'undo-preview' && method === 'GET') {
+          return preview_undo_room(db.home, id, Number(query.get('seq')));
+        }
+        if (action === 'undo' && method === 'POST') {
+          engine.stop_room_tasks(id);
+          const res = undo_room_to_message(db.home, id, Number(data.seq), { restore_files: Boolean(data.restore_files) });
+          emit('room.updated', res.room);
           return res;
         }
         if (action === 'messages' && method === 'POST') {
@@ -609,6 +763,10 @@ export async function serve(options = {}) {
     try {
       const { pathname, searchParams } = new URL(req.url, info.url);
       if (method === 'GET' && !pathname.startsWith('/api/')) return _static(res, pathname);
+      if (method === 'GET' && pathname.startsWith('/api/attachments/')) {
+        const [, , , scope, room_id, filename] = pathname.split('/');
+        return _serve_attachment(res, db.home, scope, room_id, filename);
+      }
       if (method === 'GET' && pathname === '/api/events') {
         res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive' });
         res.write(': connected\n\n');

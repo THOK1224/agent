@@ -9,11 +9,38 @@ import { create_swarm, validate_call_chain } from './swarm.mjs';
 import { create_codex } from './runners/codex.mjs';
 import { create_dsh } from './runners/dsh.mjs';
 import { create_antigravity } from './runners/antigravity.mjs';
-import { append_message, build_room_context, mark_room_seen } from './rooms.mjs';
+import { append_message, build_room_context, mark_room_seen, capture_git_checkpoint, get_room } from './rooms.mjs';
 import { save_mcp_task_cache } from './cache.mjs';
 
 const RUNNERS = { codex: create_codex, dsh: create_dsh, antigravity: create_antigravity };
+const HARNESS_LABELS = { codex: 'Codex', antigravity: 'Antigravity', dsh: 'DSH' };
 const FINISHED = ['done', 'failed', 'cancelled'];
+
+function _fmt_short_time(iso) {
+  const d = iso ? new Date(iso) : new Date();
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function derive_session_title(task, home) {
+  const explicit = String(task?.title || '').trim();
+  if (explicit) return explicit.slice(0, 60);
+  const cleaned = String(task?.prompt || '')
+    .replace(/^@(codex|antigravity|dsh|反重力)\s+/i, '')
+    .split(/\r?\n/)[0]
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length >= 4) return cleaned.slice(0, 28);
+  let prefix = '';
+  if (task?.room_id && home) {
+    try {
+      const room = get_room(home, task.room_id, { base_dir: task.meta_json?.room_base_dir });
+      if (room?.title && room.title !== '新会话') prefix = room.title.slice(0, 16);
+    } catch { /* 忽略不存在的房间 */ }
+  }
+  const label = prefix || HARNESS_LABELS[task?.to_harness] || task?.to_harness || '会话';
+  return `${label} · ${cleaned ? cleaned + ' · ' : ''}${_fmt_short_time(task?.created_at)}`;
+}
 
 /* === 【第 1 层】任务状态与策略区 === */
 export function create_engine(db, registry, url, factories = {}) {
@@ -75,15 +102,17 @@ export function create_engine(db, registry, url, factories = {}) {
     const { target, cwd, title, prompt, swarm_id, from_harness, room_id, room_base_dir } = input;
     const context_mode = input.context_mode || 'smart';
     const is_assistant_room = Boolean(room_base_dir);
+    const attachments = Array.isArray(input.attachments) ? input.attachments.filter(a => a?.path) : [];
     const ephemeral_native = input.ephemeral_native !== undefined
       ? Boolean(input.ephemeral_native)
       : Boolean(from_harness && !room_id && input.keep_native_session !== true);
     const defaults = settings().defaults?.[target] || {};
     let exclude_seq = null;
     if (room_id && !previous) {
+      const checkpoint = from_harness ? null : capture_git_checkpoint(cwd);
       const msg_data = from_harness
-        ? { role: 'handoff', from_harness, target, content: prompt, status: 'running' }
-        : { role: 'user', target, content: prompt, status: 'done' };
+        ? { role: 'handoff', from_harness, target, content: prompt, status: 'running', attachments }
+        : { role: 'user', target, content: prompt, status: 'done', attachments, checkpoint };
       const appended = append_message(db.home, room_id, msg_data, { base_dir: room_base_dir });
       exclude_seq = appended.message.seq;
       if (is_assistant_room) {
@@ -102,7 +131,10 @@ export function create_engine(db, registry, url, factories = {}) {
           base_dir: room_base_dir,
         })
       : { prefix: '', latest_seq: 0 };
-    const ctx_prefix = [input.system_prefix, room_ctx.prefix].filter(Boolean).join('\n\n');
+    const att_prefix = attachments.length
+      ? `[用户附件]\n${attachments.map(a => `- ${a.name || path.basename(a.path)}: ${a.path}`).join('\n')}`
+      : '';
+    const ctx_prefix = [input.system_prefix, room_ctx.prefix, att_prefix].filter(Boolean).join('\n\n');
     const exec_prompt = ctx_prefix ? `${ctx_prefix}\n\n${prompt}` : undefined;
     const row = { id, parent_task_id: previous?.id || parent?.id,
       root_task_id: previous?.root_task_id || parent?.root_task_id || id, swarm_id, room_id: room_id || null, from_harness,
@@ -114,6 +146,7 @@ export function create_engine(db, registry, url, factories = {}) {
         context_mode,
         ephemeral_native,
         keep_native_session: input.keep_native_session === true,
+        attachments: attachments.length ? attachments : undefined,
         room_base_dir: room_base_dir || undefined,
         workflow_id: input.workflow_id || undefined,
         workflow_run_id: input.workflow_run_id || undefined,
@@ -179,8 +212,9 @@ export function create_engine(db, registry, url, factories = {}) {
       if (task.isolate && !task.worktree_path) task = _update(id, create_worktree(task, db.home));
       function on_session(external_id, project_id) {
         if (!external_id || signal.aborted) return;
-        const data = { harness, cwd, external_id, project_id, title: task.title, last_task_id: id };
         const row = db.sessions.list({ harness, external_id })[0];
+        const next_title = row?.title || derive_session_title(task, db.home);
+        const data = { harness, cwd, external_id, project_id, title: next_title, last_task_id: id };
         if (row) db.sessions.update(row.id, data);
         else db.sessions.create(data);
         _update(id, { external_session_id: external_id });
@@ -348,5 +382,17 @@ export function create_engine(db, registry, url, factories = {}) {
     await Promise.allSettled(controls.map(c => c.promise));
   }
 
-  return { dispatch, followup, resume_paused, stop, steer, wait, patch, get, events, emit, permissions, swarm, settings, close };
+  function stop_room_tasks(room_id) {
+    const stopped = [];
+    for (const [id] of active) {
+      const row = db.tasks.get(id);
+      if (row?.room_id === room_id && !FINISHED.includes(row.status)) {
+        stop(id);
+        stopped.push(id);
+      }
+    }
+    return stopped;
+  }
+
+  return { dispatch, followup, resume_paused, stop, stop_room_tasks, steer, wait, patch, get, events, emit, permissions, swarm, settings, close };
 }

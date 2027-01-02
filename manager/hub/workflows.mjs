@@ -1058,6 +1058,9 @@ export function create_workflow_engine(db, engine) {
       '你独立归属于此工作区，可同时创建、查看、修改、运行此工作区下的多条工作流（workflow_list、workflow_get、workflow_create、workflow_save、workflow_run、workflow_stop、workflow_status、workflow_read_cache、workflow_node_input、workflow_node_message、ask_user_questionnaire）。',
       '当前工作区工作流摘要：\n```json\n' + JSON.stringify(summary, null, 2) + '\n```',
     ].join('\n');
+    const resolved_session = Object.hasOwn(input, 'external_session_id')
+      ? (input.external_session_id || undefined)
+      : (room.harness_sessions?.[target] || undefined);
     const task = engine.dispatch({
       target,
       cwd,
@@ -1070,9 +1073,10 @@ export function create_workflow_engine(db, engine) {
       effort: input.effort || undefined,
       fast_mode: input.fast_mode,
       permission_preset: preset,
-      external_session_id: room.harness_sessions?.[target] || undefined,
+      external_session_id: resolved_session,
       context_mode: input.context_mode || 'smart',
       workflow_id: active_wf?.id || undefined,
+      attachments: input.attachments,
       prompt: input.prompt || input.content,
       system_prefix,
     });

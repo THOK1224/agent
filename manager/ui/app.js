@@ -103,7 +103,7 @@ const PAGES = {
   workspaces: ['工作区与会话', '按项目管理会话，跟踪跨端任务进度。', workspaces],
   approvals: ['待审批', '任务会等待你的决定，审批永不自动超时。', approvals],
   workflows: ['工作流', '搭非单线程协作画布，支持节点间双向通信与打断重规划。', (sig, sec) =>
-    workflows_view(sig, sec, { toggle_nav: _toggle_nav })],
+    workflows_view(sig, sec, { toggle_nav: _toggle_nav, open_task: open_task_detail })],
   swarms: ['Swarm 并行', '分配并行任务，通过共享留言板协调进度。', swarms],
   permissions: ['权限策略', '设置默认权限，并为特定操作添加例外规则。', permissions],
   usage: ['用量管理', '独立查看 Codex 与 Antigravity 剩余额度、DSH 钱包余额及各窗口 Token 用量。', usage_view],
@@ -113,9 +113,58 @@ const PAGES = {
 let Page;
 let Revision = 0;
 let TaskTimer;
+let LiveTimer;
 let SessionTimer;
 let Connected = false;
 const Link = document.querySelector('#connection');
+State.task_live ??= new Map();
+
+function _update_task_live(ev) {
+  const tid = ev?.task_id;
+  if (!tid) return;
+  const cur = State.task_live.get(tid) || { stage: 'thinking', tool: '', preview: '', steps: 0, updated_at: '' };
+  const t = ev.type || '';
+  const p = ev.payload_json || {};
+  if (t === 'antigravity/progress') {
+    cur.stage = p.stage || cur.stage;
+    if (p.stage === 'tool') cur.tool = p.preview || '工具调用';
+    else if (p.stage === 'generating') cur.preview = p.preview || cur.preview;
+    if (Number.isFinite(p.steps)) cur.steps = p.steps;
+  } else if (t === 'item/agentMessage/delta') {
+    cur.stage = 'generating';
+    cur.preview = (cur.preview + String(p.delta || '')).slice(-280);
+  } else if (t === 'item/started') {
+    const it = p.item || {};
+    if (it.type === 'commandExecution') { cur.stage = 'tool'; cur.tool = '执行命令'; }
+    else if (it.type === 'fileChange') { cur.stage = 'tool'; cur.tool = '修改文件'; }
+    else if (it.type === 'mcpToolCall') { cur.stage = 'tool'; cur.tool = it.tool || it.server || 'MCP 工具'; }
+    else if (it.type === 'reasoning') { cur.stage = 'thinking'; }
+    else if (it.type === 'agentMessage') { cur.stage = 'generating'; }
+  } else if (t === 'item/completed') {
+    cur.steps = (cur.steps || 0) + 1;
+    if (p.item?.type === 'agentMessage' && p.item.text) {
+      cur.stage = 'generating';
+      cur.preview = String(p.item.text).slice(-280);
+    }
+  } else if (t === 'session/update') {
+    const upd = p.update || {};
+    if (upd.sessionUpdate === 'agent_message_chunk') {
+      cur.stage = 'generating';
+      cur.preview = (cur.preview + String(upd.content?.text || '')).slice(-280);
+    } else if (upd.sessionUpdate === 'tool_call') {
+      cur.stage = 'tool';
+      cur.tool = upd.title || upd.kind || '工具调用';
+    } else if (upd.sessionUpdate === 'agent_thought_chunk') {
+      cur.stage = 'thinking';
+    }
+  }
+  cur.updated_at = ev.created_at || new Date().toISOString();
+  State.task_live.set(tid, cur);
+  LiveTimer ??= setTimeout(() => {
+    LiveTimer = null;
+    refresh('task.live');
+  }, 120);
+}
 
 function _route() {
   const [raw_page, section] = location.hash.slice(1).split('/');
@@ -160,11 +209,13 @@ function _event(event) {
   const row = JSON.parse(event.data);
   const kind = event.type;
   if (kind === 'task.event') {
+    _update_task_live(row);
     update_detail(row.task_id, row);
     return;
   }
   if (kind === 'task.updated') {
     _put(State.tasks, row);
+    if (['done', 'failed', 'cancelled'].includes(row.status)) State.task_live.delete(row.id);
     update_detail(row.id);
     TaskTimer ??= setTimeout(() => {
       TaskTimer = null;
@@ -179,6 +230,13 @@ function _event(event) {
         });
       }, 1000);
     }
+    return;
+  }
+  if (kind === 'sessions.updated') {
+    run(async () => {
+      State.sessions = (await api('sessions?live=false')).sessions;
+      refresh('sessions', row);
+    });
     return;
   }
   if (kind === 'approval.created') {
@@ -241,7 +299,7 @@ async function _start() {
     };
     stream.onerror = () => _connection(false);
     for (const kind of ['task.updated', 'task.event', 'approval.created', 'approval.resolved',
-      'swarm.updated', 'swarm.message', 'settings.updated', 'room.message', 'room.updated',
+      'swarm.updated', 'swarm.message', 'settings.updated', 'room.message', 'room.updated', 'sessions.updated',
       'workflow.updated', 'workflow.run', 'workflow.comm', 'workflow.assistant.message', 'workflow.assistant.room']) {
       stream.addEventListener(kind, event => loading ? queue.push(event) : _event(event));
     }

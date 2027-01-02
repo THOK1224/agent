@@ -1,4 +1,5 @@
 /** Codex Desktop app-server 客户端，每个任务独立持有写锁。 */
+import fs from 'node:fs';
 import { basename as path_basename } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { runtime_bins } from '../network.mjs';
@@ -150,7 +151,13 @@ export function create_codex(options = {}) {
     answer = '';
     const prompt_text = task.ephemeral_native && task.context
       ? `前置会话摘要\n${String(task.context).slice(-12000)}\n\n本轮请求\n${task.prompt}` : task.prompt;
-    const start = await call('turn/start', { threadId: thread_id, input: [{ type: 'text', text: prompt_text }],
+    const input_items = [{ type: 'text', text: prompt_text }];
+    for (const att of task.meta_json?.attachments || []) {
+      if (att?.is_image && att.path && fs.existsSync(att.path)) {
+        input_items.push({ type: 'localImage', path: att.path });
+      }
+    }
+    const start = await call('turn/start', { threadId: thread_id, input: input_items,
       model: task.model || undefined, effort: task.effort || undefined, serviceTierForTurn: tier });
     turn_id = start.turn.id;
     const turn = await Promise.race([completion.promise, rpc.closed]);
@@ -159,7 +166,17 @@ export function create_codex(options = {}) {
     return { result: answer || delta, external_session_id: thread_id, project_id, backend: 'app-server' };
   }
 
-  return { initialize, project, resume, run, call, close: rpc.close,
+  async function rename(id, name) {
+    await initialize();
+    return call('thread/name/set', { threadId: id, name });
+  }
+
+  async function remove(id) {
+    await initialize();
+    return call('thread/archive', { threadId: id });
+  }
+
+  return { initialize, project, resume, run, call, close: rpc.close, rename, remove,
     models: () => call('model/list'),
     steer: text => call('turn/steer', { threadId: thread_id, expectedTurnId: turn_id, input: [{ type: 'text', text }] }),
     stop: () => turn_id && call('turn/interrupt', { threadId: thread_id, turnId: turn_id }) };

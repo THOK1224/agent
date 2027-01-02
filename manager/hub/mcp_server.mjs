@@ -49,11 +49,25 @@ export async function ensure_daemon(home = data_dir()) {
 
 export function open_ui(url) {
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(url)) throw new Error('无效的控制台地址');
+  if (process.platform === 'win32') {
+    const edge_candidates = [
+      path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Microsoft/Edge/Application/msedge.exe'),
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Microsoft/Edge/Application/msedge.exe'),
+      path.join(process.env.LOCALAPPDATA || '', 'Microsoft/Edge/Application/msedge.exe'),
+    ].filter(Boolean);
+    const edge = edge_candidates.find(p => fs.existsSync(p));
+    if (edge) {
+      const child = spawn(edge, ['--app=' + url], { windowsHide: false, stdio: 'ignore', detached: true });
+      child.on('error', err => console.error(err.message));
+      child.unref();
+      return { url, mode: 'edge-app' };
+    }
+  }
   const bin = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
   const child = spawn(bin, [url], { windowsHide: true, stdio: 'ignore', detached: true });
   child.on('error', err => console.error(err.message));
   child.unref();
-  return { url };
+  return { url, mode: 'browser' };
 }
 
 async function _api(info, method, endpoint, args = {}) {

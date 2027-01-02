@@ -154,3 +154,81 @@ test('异常退出后保留审批并禁止自动重放，数据目录互斥', as
     assert.equal(daemon.engine.get(task.id).status, 'paused');
   } finally { await daemon.close(); }
 });
+
+test('会话可读标题回填、重命名、删除（默认删原生）、附件接口与助手透传指定会话', async t => {
+  const home = temp_dir(t);
+  const registry = { harnesses: {}, network: { mode: 'direct' } };
+  const registry_path = write(path.join(home, 'registry.yaml'), registry);
+  const removed = [];
+  const renamed = [];
+  const seen_sessions = [];
+  const fake = ({ on_session }) => ({
+    async run(task) {
+      seen_sessions.push(task.external_session_id || null);
+      const sid = task.external_session_id || 'ext-new-1';
+      on_session(sid, 'proj-1');
+      return { result: 'ok', external_session_id: sid, backend: 'fake' };
+    },
+    async rename(id, title) { renamed.push({ id, title }); },
+    async remove(id) { removed.push(id); },
+    close() {},
+  });
+  const daemon = await serve({ registry, registry_path, port: 0, home, factories: { codex: fake, antigravity: fake, dsh: fake } });
+  const { url, token } = daemon.info;
+  const api = async (route, body, method = body ? 'POST' : 'GET') => {
+    const response = await local_fetch(url + '/api/' + route, { method, headers: { 'x-hub-token': token, 'content-type': 'application/json' },
+      body: method === 'GET' ? undefined : JSON.stringify(body || {}) });
+    const result = await response.json();
+    assert.equal(response.status, 200, result.error);
+    return result;
+  };
+  try {
+    // 写入一条 title 为空的旧会话，GET /api/sessions 应自动回填可读标题
+    const legacy = daemon.db.sessions.create({ harness: 'antigravity', cwd: home, external_id: 'legacy-uuid-1234', title: null });
+    const list_res = await api('sessions?live=false');
+    const filled = list_res.sessions.find(s => s.id === legacy.id);
+    assert.ok(filled?.title && filled.title !== 'legacy-uuid-1234');
+
+    // 重命名
+    const ren = await api('sessions/' + legacy.id, { title: '美术规范讨论' }, 'PUT');
+    assert.equal(ren.title, '美术规范讨论');
+    assert.equal(ren.native_renamed, true);
+    assert.deepEqual(renamed[0], { id: 'legacy-uuid-1234', title: '美术规范讨论' });
+
+    // 删除（默认 delete_native = true）
+    const room = await api('rooms', { cwd: home, title: '测试群' });
+    await api('rooms/' + room.id, { harness_sessions: { antigravity: 'legacy-uuid-1234' } }, 'PUT');
+    const del = await api('sessions/' + legacy.id, {}, 'DELETE');
+    assert.equal(del.native_deleted, true);
+    assert.deepEqual(removed, ['legacy-uuid-1234']);
+    assert.equal((await api('rooms/' + room.id)).harness_sessions.antigravity, undefined);
+
+    // 传 delete_native=false 应跳过原生删除
+    const s2 = daemon.db.sessions.create({ harness: 'codex', cwd: home, external_id: 'keep-native-1', title: '保留原生' });
+    const del2 = await api('sessions/' + s2.id, { delete_native: false }, 'DELETE');
+    assert.equal(del2.native_deleted, false);
+    assert.deepEqual(removed, ['legacy-uuid-1234']);
+
+    // 附件上传与预览
+    const att = await api(`rooms/${room.id}/attachments`, {
+      name: 'demo.png',
+      mime: 'image/png',
+      data_base64: Buffer.from('hello-img').toString('base64'),
+    });
+    const img_res = await local_fetch(url + att.preview_url);
+    assert.equal(img_res.status, 200);
+    assert.equal(await img_res.text(), 'hello-img');
+
+    // 助手发送消息必须尊重用户选中的 external_session_id（含显式空串表示新建）
+    const asst = await api('assistant-rooms', { cwd: home, title: '助手测试' });
+    await api('assistant-rooms/' + asst.id, { harness_sessions: { antigravity: 'bound-default' } }, 'PUT');
+    await api(`assistant-rooms/${asst.id}/messages`, { target: 'antigravity', content: '新建', external_session_id: '' });
+    await sleep(40);
+    assert.equal(seen_sessions[0], null);
+    await api(`assistant-rooms/${asst.id}/messages`, { target: 'antigravity', content: '续聊指定', external_session_id: 'picked-123' });
+    await sleep(40);
+    assert.equal(seen_sessions[1], 'picked-123');
+  } finally {
+    await daemon.close();
+  }
+});

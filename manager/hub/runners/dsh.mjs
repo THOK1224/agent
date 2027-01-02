@@ -5,10 +5,11 @@ import os from 'node:os';
 import { runtime_bins } from '../network.mjs';
 import { CLIENT, open_rpc } from './rpc.mjs';
 
-function _cleanup_dsh_session(home, session_id) {
-  if (!/^[\w-]+$/.test(String(session_id || ''))) return;
+export function cleanup_dsh_session(home, session_id) {
+  if (!/^[\w-]+$/.test(String(session_id || ''))) return false;
   const root = path.join(home, 'sessions');
-  if (!fs.existsSync(root)) return;
+  if (!fs.existsSync(root)) return false;
+  let removed = false;
   for (const dir_name of fs.readdirSync(root)) {
     const sub = path.join(root, dir_name);
     try {
@@ -16,10 +17,12 @@ function _cleanup_dsh_session(home, session_id) {
       for (const file of fs.readdirSync(sub)) {
         if (file.startsWith(session_id)) {
           fs.rmSync(path.join(sub, file), { recursive: true, force: true });
+          removed = true;
         }
       }
     } catch { /* 清理失败不影响主结果 */ }
   }
+  return removed;
 }
 
 export function create_dsh(options = {}) {
@@ -76,15 +79,28 @@ export function create_dsh(options = {}) {
     try {
       const prompt_text = task.ephemeral_native && task.context
         ? `前置会话摘要\n${String(task.context).slice(-12000)}\n\n本轮请求\n${task.prompt}` : task.prompt;
-      const reply = await call('session/prompt', { sessionId: session_id, prompt: [{ type: 'text', text: prompt_text }] });
+      const prompt_items = [{ type: 'text', text: prompt_text }];
+      for (const att of task.meta_json?.attachments || []) {
+        if (!att?.is_image || !att.path || !fs.existsSync(att.path)) continue;
+        try {
+          if (fs.statSync(att.path).size > 8 * 1024 * 1024) continue;
+          prompt_items.push({
+            type: 'image',
+            mimeType: att.mime || 'image/png',
+            data: fs.readFileSync(att.path).toString('base64'),
+          });
+        } catch { /* 单图读取失败不阻塞发送 */ }
+      }
+      const reply = await call('session/prompt', { sessionId: session_id, prompt: prompt_items });
       await call('session/close', { sessionId: session_id }).catch(() => {});
       return { result: text || reply.text || '', external_session_id: session_id, backend: profile,
         metadata: { stop_reason: reply.stopReason, ephemeral_native: Boolean(task.ephemeral_native) } };
     } finally {
-      if (task.ephemeral_native) _cleanup_dsh_session(home, session_id);
+      if (task.ephemeral_native) cleanup_dsh_session(home, session_id);
     }
   }
 
   return { initialize, call, run, close: rpc.close, list: cwd => call('session/list', { cwd }),
+    remove: id => cleanup_dsh_session(home, id),
     stop: () => session_id && rpc.notify('session/cancel', { sessionId: session_id }) };
 }

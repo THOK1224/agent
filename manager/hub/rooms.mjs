@@ -7,10 +7,13 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 
 const HARNESS_NAMES = { codex: 'Codex', antigravity: 'Antigravity', dsh: 'DSH' };
 const SAFE_ID = /^[\w-]+$/;
+const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg']);
 
 function _norm(dir) {
   if (!dir) return '';
@@ -222,6 +225,10 @@ function _render_transcript(meta, messages) {
     lines.push(`*${msg.created_at}*${msg.task_id ? ` · task: \`${msg.task_id}\`` : ''}`);
     lines.push('');
     lines.push(msg.content || msg.error || '');
+    if (Array.isArray(msg.attachments) && msg.attachments.length) {
+      lines.push('');
+      lines.push('**附件**: ' + msg.attachments.map(a => `\`${a.name || path.basename(a.path || '')}\` (${a.path || ''})`).join(', '));
+    }
     lines.push('');
     lines.push('---');
     lines.push('');
@@ -366,6 +373,8 @@ export function append_message(home, room_id, msg, { base_dir } = {}) {
     content: msg.content || '',
     error: msg.error || null,
     duration_ms: msg.duration_ms ?? null,
+    attachments: Array.isArray(msg.attachments) && msg.attachments.length ? msg.attachments : undefined,
+    checkpoint: msg.checkpoint?.tree ? msg.checkpoint : undefined,
     created_at: new Date().toISOString(),
   };
   fs.appendFileSync(path.join(dir, 'messages.jsonl'), JSON.stringify(entry) + '\n', 'utf8');
@@ -462,4 +471,242 @@ export function mark_room_seen(home, room_id, target, seq, external_session_id =
   meta.updated_at = new Date().toISOString();
   _write_json(path.join(dir, 'meta.json'), meta);
   return meta;
+}
+
+/* ============================================================================
+ *
+ * 【第 4 层】Git 快照、撤销、附件与会话解绑区
+ *
+ * ==========================================================================*/
+
+function _git(args, cwd, env = process.env) {
+  return execFileSync('git', args, {
+    cwd,
+    env,
+    encoding: 'utf8',
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 32 * 1024 * 1024,
+  });
+}
+
+function _with_temp_index(repo_root, fn) {
+  const tmp_idx = path.join(os.tmpdir(), 'agent-hub-idx-' + randomUUID());
+  try {
+    const raw_idx = _git(['rev-parse', '--git-path', 'index'], repo_root).trim();
+    const real_idx = path.resolve(repo_root, raw_idx);
+    if (fs.existsSync(real_idx)) fs.copyFileSync(real_idx, tmp_idx);
+    return fn({ ...process.env, GIT_INDEX_FILE: tmp_idx });
+  } finally {
+    try { fs.rmSync(tmp_idx, { force: true }); } catch { /* 忽略清理异常 */ }
+  }
+}
+
+function _parse_name_status_z(output) {
+  const parts = String(output || '').split('\0');
+  const changes = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const status = parts[i];
+    const rel_path = parts[i + 1];
+    if (!status || !rel_path) continue;
+    changes.push({ status: status[0], path: rel_path });
+  }
+  return changes;
+}
+
+function _snapshot_tree(repo_root) {
+  return _with_temp_index(repo_root, env => {
+    _git(['add', '-A'], repo_root, env);
+    return _git(['write-tree'], repo_root, env).trim();
+  });
+}
+
+/**
+ * @brief  使用临时索引抓取当前 Git 工作区快照（包含未跟踪文件，不改动真实暂存区）
+ */
+export function capture_git_checkpoint(cwd) {
+  try {
+    if (!cwd || !fs.existsSync(cwd)) return null;
+    const repo_root = _git(['rev-parse', '--show-toplevel'], cwd).trim();
+    if (!repo_root) return null;
+    const tree = _snapshot_tree(repo_root);
+    return /^[\da-f]{40,64}$/i.test(tree) ? { repo_root: path.resolve(repo_root), tree } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * @brief  对比快照与当前工作区的文件变更清单
+ */
+export function diff_git_checkpoint(cwd, checkpoint) {
+  if (!checkpoint?.tree || !checkpoint?.repo_root) {
+    return { git_available: false, changed_files: [], changed_count: 0 };
+  }
+  try {
+    const repo_root = checkpoint.repo_root;
+    if (!fs.existsSync(repo_root)) return { git_available: false, changed_files: [], changed_count: 0 };
+    const obj_type = _git(['cat-file', '-t', checkpoint.tree], repo_root).trim();
+    if (obj_type !== 'tree') return { git_available: false, changed_files: [], changed_count: 0 };
+    const cur_tree = _snapshot_tree(repo_root);
+    if (cur_tree === checkpoint.tree) return { git_available: true, changed_files: [], changed_count: 0 };
+    const raw = _git(['diff-tree', '-r', '--no-renames', '--name-status', '-z', checkpoint.tree, cur_tree], repo_root);
+    const changed_files = _parse_name_status_z(raw);
+    return { git_available: true, changed_files, changed_count: changed_files.length };
+  } catch (err) {
+    return { git_available: false, changed_files: [], changed_count: 0, error: err.message };
+  }
+}
+
+/**
+ * @brief  将 Git 工作区还原到指定快照（删除新增文件并覆盖改动/删除文件，不污染真实暂存区）
+ */
+export function restore_git_checkpoint(cwd, checkpoint) {
+  const diff = diff_git_checkpoint(cwd, checkpoint);
+  if (!diff.git_available) return { restored: false, changed_count: 0, error: diff.error || '当前目录无可用 Git 快照' };
+  const repo_root = path.resolve(checkpoint.repo_root);
+  const root_prefix = repo_root.endsWith(path.sep) ? repo_root : repo_root + path.sep;
+  for (const item of diff.changed_files) {
+    if (item.status !== 'A') continue;
+    const segments = item.path.split(/[\\/]/);
+    if (segments.includes('.git')) continue;
+    const abs = path.resolve(repo_root, item.path);
+    if (!abs.startsWith(root_prefix)) continue;
+    try { fs.rmSync(abs, { force: true }); } catch { /* 单文件删除失败继续 */ }
+    let parent = path.dirname(abs);
+    while (parent.startsWith(root_prefix) && parent !== repo_root) {
+      try {
+        if (fs.readdirSync(parent).length === 0) fs.rmdirSync(parent);
+        else break;
+      } catch { break; }
+      parent = path.dirname(parent);
+    }
+  }
+  _with_temp_index(repo_root, env => {
+    _git(['read-tree', checkpoint.tree], repo_root, env);
+    _git(['checkout-index', '-a', '-f'], repo_root, env);
+  });
+  return { restored: true, changed_count: diff.changed_count };
+}
+
+/**
+ * @brief  预览撤销到某条用户消息时的文件变更情况
+ */
+export function preview_undo_room(home, room_id, target_seq, { base_dir } = {}) {
+  const all = read_messages(home, room_id, { base_dir });
+  const target = all.find(m => m.seq === Number(target_seq) && m.role === 'user');
+  if (!target) throw new Error('未找到对应的用户消息');
+  const room = get_room(home, room_id, { base_dir });
+  const diff = diff_git_checkpoint(room.cwd, target.checkpoint);
+  return {
+    seq: target.seq,
+    removed_messages: all.filter(m => m.seq >= target.seq).length,
+    ...diff,
+  };
+}
+
+/**
+ * @brief  将群聊室回退到指定用户消息之前，可选同时还原工作区文件快照
+ */
+export function undo_room_to_message(home, room_id, target_seq, { restore_files = false, base_dir } = {}) {
+  const dir = _room_dir(home, room_id, base_dir);
+  const meta = _read_json(path.join(dir, 'meta.json'), null);
+  if (!meta) throw new Error('群聊室不存在');
+  const seq_num = Number(target_seq);
+  const all = read_messages(home, room_id, { base_dir });
+  const target = all.find(m => m.seq === seq_num && m.role === 'user');
+  if (!target) throw new Error('未找到对应的用户消息');
+
+  const files_res = restore_files && target.checkpoint?.tree
+    ? restore_git_checkpoint(meta.cwd, target.checkpoint)
+    : { restored: false, changed_count: 0 };
+
+  const kept = all.filter(m => m.seq < seq_num);
+  const msg_file = path.join(dir, 'messages.jsonl');
+  const tmp_msg = msg_file + '.' + randomUUID();
+  fs.writeFileSync(tmp_msg, kept.map(m => JSON.stringify(m)).join('\n') + (kept.length ? '\n' : ''), 'utf8');
+  fs.renameSync(tmp_msg, msg_file);
+
+  const last_seq = kept.at(-1)?.seq || 0;
+  meta.message_count = last_seq;
+  meta.updated_at = new Date().toISOString();
+  const next_cursors = {};
+  for (const [h, cur] of Object.entries(meta.cursors || {})) {
+    next_cursors[h] = Math.min(Number(cur) || 0, last_seq);
+  }
+  meta.cursors = next_cursors;
+
+  const kept_sessions = new Set(kept.map(m => m.external_session_id).filter(Boolean));
+  const next_bindings = {};
+  for (const [h, sid] of Object.entries(meta.harness_sessions || {})) {
+    if (kept_sessions.has(sid)) next_bindings[h] = sid;
+  }
+  meta.harness_sessions = next_bindings;
+  _write_json(path.join(dir, 'meta.json'), meta);
+  _sync_transcript(dir, meta, kept);
+
+  return {
+    room: get_room(home, room_id, { base_dir }),
+    restored_prompt: target.content || '',
+    restored_attachments: target.attachments || [],
+    files_restored: files_res,
+  };
+}
+
+/**
+ * @brief  保存粘贴/拖拽上传的附件至群聊室 artifacts/ 目录
+ */
+export function save_room_attachment(home, room_id, { name, mime, data_base64 }, { base_dir } = {}) {
+  const dir = _room_dir(home, room_id, base_dir);
+  if (!fs.existsSync(path.join(dir, 'meta.json'))) throw new Error('群聊室不存在');
+  const raw_b64 = String(data_base64 || '').replace(/^data:[^;]+;base64,/, '');
+  const buf = Buffer.from(raw_b64, 'base64');
+  if (!buf.length) throw new Error('附件内容为空');
+  if (buf.length > MAX_ATTACHMENT_BYTES) throw new Error('单个附件不能超过 16 MB');
+
+  const original = path.basename(String(name || 'attachment.bin'));
+  const safe_name = original.replace(/[^\w.\-\u4e00-\u9fa5]/g, '_').slice(0, 80) || 'attachment.bin';
+  const ext = path.extname(safe_name).toLowerCase();
+  const is_image = String(mime || '').startsWith('image/') || IMAGE_EXTS.has(ext);
+  const filename = `${Date.now()}-${randomUUID().slice(0, 6)}-${safe_name}`;
+  const artifacts_dir = path.join(dir, 'artifacts');
+  fs.mkdirSync(artifacts_dir, { recursive: true });
+  const abs_path = path.join(artifacts_dir, filename);
+  fs.writeFileSync(abs_path, buf);
+
+  const scope = base_dir ? 'assistant-rooms' : 'brain';
+  return {
+    id: 'att-' + randomUUID().slice(0, 8),
+    name: original,
+    mime: mime || (is_image ? 'image/' + (ext.slice(1).replace('jpg', 'jpeg') || 'png') : 'application/octet-stream'),
+    size: buf.length,
+    path: abs_path,
+    is_image,
+    scope,
+    room_id,
+    filename,
+    preview_url: is_image ? `/api/attachments/${scope}/${encodeURIComponent(room_id)}/${encodeURIComponent(filename)}` : null,
+  };
+}
+
+/**
+ * @brief  从所有群聊室与工作流助手房间中解绑指定原生会话 ID
+ */
+export function unbind_session_from_rooms(home, harness, external_id) {
+  if (!harness || !external_id) return [];
+  const updated_rooms = [];
+  for (const base_dir of [path.join(home, 'brain'), path.join(home, 'assistant-rooms')]) {
+    if (!fs.existsSync(base_dir)) continue;
+    for (const name of fs.readdirSync(base_dir)) {
+      if (!SAFE_ID.test(name)) continue;
+      const meta_file = path.join(base_dir, name, 'meta.json');
+      const meta = _read_json(meta_file, null);
+      if (!meta?.harness_sessions || meta.harness_sessions[harness] !== external_id) continue;
+      delete meta.harness_sessions[harness];
+      meta.updated_at = new Date().toISOString();
+      _write_json(meta_file, meta);
+      updated_rooms.push({ id: meta.id || name, assistant: base_dir.endsWith('assistant-rooms') });
+    }
+  }
+  return updated_rooms;
 }

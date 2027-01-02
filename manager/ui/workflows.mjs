@@ -4,10 +4,12 @@
  * @brief 工作流可视化画布、双击节点配置、缓存区管理与最右侧多会话助手群聊
  *******************************************************************************
  */
-import { State, HARNESSES, PRESETS, api, run, el, icon, note, button, flex, split, stack, grid, small,
+import { State, HARNESSES, api, run, el, icon, note, button, flex, split, stack, grid, small,
   heading, field, input, area, pick, toggle, badge, show_modal, model_effort_picker, ensure_models,
   drawer, workspace_picker, time, json, view } from './common.mjs';
 import { render_markdown } from './markdown.mjs';
+import { render_chat_messages } from './chat_stream.mjs';
+import { create_chat_composer } from './chat_composer.mjs';
 
 const LAYOUT_KEY = 'hub-wf-layout';
 const NODE_W = 228;
@@ -352,7 +354,7 @@ async function _node_config_modal(wf, node, active_run, ctx) {
  *
  * ==========================================================================*/
 
-export function workflows_view(signal, _sec, { toggle_nav } = {}) {
+export function workflows_view(signal, _sec, { toggle_nav, open_task } = {}) {
   const layout = _load_layout();
   let asst_open = layout.asst_open !== false;
   let asst_max = false;
@@ -366,6 +368,7 @@ export function workflows_view(signal, _sec, { toggle_nav } = {}) {
   let active_run = null;
   let rooms = [];
   let active_room = null;
+  let asst_optimistic = [];
   let selected_node = null;
   let selected_edge = null;
   let retargeting_edge = null;
@@ -1067,85 +1070,54 @@ export function workflows_view(signal, _sec, { toggle_nav } = {}) {
     sess_pane.replaceChildren(head, list);
   }
 
-  // 统一与「项目」群聊一致的双排圆角输入盒（仅创建一次，避免 SSE 刷新丢失草稿）
-  const asst_target = pick(HARNESSES, 'antigravity', '目标运行时');
-  asst_target.className = 'ctl-select strong';
-  const asst_session = el('select', { className: 'ctl-select' });
-  asst_session.setAttribute('aria-label', '目标底层会话');
-  const asst_ctx = pick({ smart: '智能增量', recent: '近期全部', none: '不携带' }, 'smart', '上下文模式');
-  asst_ctx.className = 'ctl-select';
-  const asst_me = model_effort_picker(() => asst_target.value, '', '', { compact: true });
-  const asst_fast = toggle('Fast', State.settings.defaults?.codex?.fast_mode);
-  const asst_perm = pick(PRESETS, State.settings.permissions?.default || 'default', '权限档位');
-  asst_perm.className = 'ctl-select';
-  const asst_edits = toggle('允许写入', false);
-  const asst_draft = el('textarea', {
-    className: 'chat-input',
-    rows: 2,
-    placeholder: '输入指令，@codex / @antigravity / @dsh 可快速切换对象（Enter 发送，Shift+Enter 换行）',
-  });
-  const asst_send = button('', async () => {
-    if (!active_room) return;
-    const text = asst_draft.value.trim();
-    if (!text) return;
-    asst_draft.value = '';
-    await api(`assistant-rooms/${encodeURIComponent(active_room.id)}/messages`, 'POST', {
-      active_workflow_id: wf?.id || undefined,
-      target: asst_target.value,
-      external_session_id: asst_session.value || undefined,
-      context_mode: asst_ctx.value,
-      model: asst_me.model(),
-      effort: asst_me.effort(),
-      fast_mode: asst_target.value === 'codex' ? asst_fast.firstChild.checked : undefined,
-      permission_preset: asst_perm.value,
-      allow_edits: asst_edits.firstChild.checked,
-      content: text,
-    });
-  }, 'chat-send', 'send');
-  asst_send.title = '发送';
-
-  function sync_asst_sessions() {
-    const h = asst_target.value;
-    asst_session.replaceChildren(new Option('新建独立会话', ''));
-    if (active_room) {
-      const bound = active_room.harness_sessions?.[h];
-      const rows = new Map();
-      for (const s of State.sessions.filter(x => x.harness === h && _same_dir(x.cwd, active_room.cwd))) {
-        rows.set(s.external_id, s.title || s.external_id);
+  // 与「项目」群聊完全统一的输入盒（仅创建一次，避免 SSE 刷新丢失草稿与附件）
+  const asst_composer = create_chat_composer({
+    get_room: () => active_room,
+    api_prefix: 'assistant-rooms',
+    default_target: 'antigravity',
+    on_preset_change: preset => { if (wf) run(() => save_wf({ assistant_permission_preset: preset })); },
+    on_send: async payload => {
+      if (!active_room) return;
+      const opt_id = 'wf-opt-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+      asst_optimistic.push({
+        id: opt_id,
+        _optimistic: true,
+        room_id: active_room.id,
+        to_harness: payload.target,
+        model: payload.model,
+        effort: payload.effort,
+        fast_mode: payload.fast_mode,
+        status: 'queued',
+        steps: 0,
+        created_at: new Date().toISOString(),
+      });
+      render_assistant(true);
+      try {
+        const res = await api(`assistant-rooms/${encodeURIComponent(active_room.id)}/messages`, 'POST', {
+          active_workflow_id: wf?.id || undefined,
+          ...payload,
+        });
+        asst_optimistic = asst_optimistic.filter(t => t.id !== opt_id);
+        if (res?.room) {
+          active_room = res.room;
+          const idx = rooms.findIndex(r => r.id === active_room.id);
+          if (idx >= 0) rooms[idx] = { ...rooms[idx], ...active_room };
+        }
+        if (res?.task && !State.tasks.some(t => t.id === res.task.id)) State.tasks.unshift(res.task);
+        render_sessions();
+        render_assistant(true);
+      } catch (err) {
+        asst_optimistic = asst_optimistic.filter(t => t.id !== opt_id);
+        render_assistant(false);
+        throw err;
       }
-      if (bound && !rows.has(bound)) rows.set(bound, '本群已绑定 · ' + bound.slice(0, 12));
-      for (const [id, title] of rows) asst_session.append(new Option(String(title).slice(0, 32), id));
-      asst_session.value = bound && rows.has(bound) ? bound : '';
-    }
-    asst_fast.hidden = h !== 'codex';
-  }
-
-  asst_target.onchange = () => { asst_me.sync('', ''); sync_asst_sessions(); };
-  asst_perm.onchange = () => { if (wf) run(() => save_wf({ assistant_permission_preset: asst_perm.value })); };
-  asst_draft.addEventListener('input', () => {
-    const m = /^@(codex|antigravity|dsh|反重力)\s+/i.exec(asst_draft.value);
-    if (m) {
-      const mapped = m[1] === '反重力' ? 'antigravity' : m[1].toLowerCase();
-      if (asst_target.value !== mapped) {
-        asst_target.value = mapped;
-        asst_me.sync('', '');
-        sync_asst_sessions();
-      }
-      asst_draft.value = asst_draft.value.slice(m[0].length);
-    }
+    },
   });
-  asst_draft.addEventListener('keydown', ev => {
-    if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); asst_send.click(); }
-  });
-  const asst_composer_box = el('div', 'chat-composer wf-composer',
-    el('div', 'chat-ctl-top', flex(asst_target, asst_session, asst_ctx)),
-    asst_draft,
-    el('div', 'chat-ctl-bot', flex(asst_me.model_node, asst_me.effort_node, asst_fast, asst_perm, asst_edits), asst_send),
-  );
-  asst_composer_wrap.append(asst_composer_box);
+  signal.addEventListener('abort', () => asst_composer.destroy());
+  asst_composer_wrap.append(asst_composer.element);
 
   /* === 渲染右侧「工作流助手」群聊栏 === */
-  function render_assistant() {
+  function render_assistant(scroll_bottom = false) {
     const max_btn = button('', () => {
       asst_max = !asst_max;
       apply_layout();
@@ -1172,38 +1144,43 @@ export function workflows_view(signal, _sec, { toggle_nav } = {}) {
       flex(max_btn, sess_toggle, close_btn),
     );
 
-    asst_stream.replaceChildren();
     asst_composer_wrap.hidden = !active_cwd || !active_room;
     if (!active_cwd || !active_room) {
-      asst_stream.append(small('选择项目工作区后，可在这里指挥三家 Harness 同时管理该工作区的多条工作流。'));
+      asst_stream.replaceChildren(small('选择项目工作区后，可在这里指挥三家 Harness 同时管理该工作区的多条工作流。'));
       return;
     }
 
+    const near_bottom = asst_stream.scrollHeight - asst_stream.scrollTop - asst_stream.clientHeight < 120;
     const msgs = active_room.messages || [];
-    if (!msgs.length) {
-      asst_stream.append(el('div', 'wf-asst-empty',
-        small('试试：“先建一个前后端并行流，如果后端改接口就通知前端重规划”')));
-    } else {
-      for (const msg of msgs) {
-        if (msg.role === 'user') {
-          asst_stream.append(el('div', 'chat-msg user',
-            el('div', 'chat-user-bubble',
-              el('div', 'chat-user-meta', msg.target && el('span', 'chat-target-tag', '@' + (HARNESSES[msg.target] || msg.target)), small(_rel_time(msg.created_at))),
-              el('div', 'chat-user-text', msg.content))));
-        } else {
-          const h = msg.harness || 'antigravity';
-          asst_stream.append(el('div', 'chat-msg assistant',
-            el('span', 'avatar chat-avatar ' + h, icon(h)),
-            el('div', 'chat-asst-col',
-              el('div', 'chat-asst-head', el('strong', '', HARNESSES[h] || h), msg.model && el('span', 'chat-meta-pill', msg.model), small(_rel_time(msg.created_at))),
-              msg.status === 'failed' ? el('pre', 'danger', msg.error || msg.content) : render_markdown(msg.content || '(无文本回复)'))));
+    const pending = State.tasks.filter(t => t.room_id === active_room.id && !['done', 'failed', 'cancelled'].includes(t.status));
+    const count = render_chat_messages(asst_stream, {
+      room_id: active_room.id,
+      api_prefix: 'assistant-rooms',
+      messages: msgs,
+      pending_tasks: pending,
+      optimistic_tasks: asst_optimistic,
+      on_open_task: open_task,
+      on_undo: res => {
+        if (res?.room) {
+          active_room = res.room;
+          const idx = rooms.findIndex(r => r.id === active_room.id);
+          if (idx >= 0) rooms[idx] = { ...rooms[idx], ...active_room };
         }
-      }
+        asst_composer.set_draft(res?.restored_prompt || '', res?.restored_attachments || []);
+        asst_composer.sync_sessions({ reset_selection: true });
+        render_sessions();
+        render_assistant(true);
+      },
+    });
+    if (!count) {
+      asst_stream.replaceChildren(el('div', 'wf-asst-empty',
+        small('试试：“先建一个前后端并行流，如果后端改接口就通知前端重规划”')));
+    } else if (scroll_bottom || near_bottom) {
       asst_stream.scrollTop = asst_stream.scrollHeight;
     }
 
-    asst_perm.value = wf?.assistant_permission_preset || State.settings.permissions?.default || 'default';
-    sync_asst_sessions();
+    asst_composer.set_preset(wf?.assistant_permission_preset || State.settings.permissions?.default || 'default');
+    asst_composer.sync_sessions();
   }
 
   // 实时 SSE 更新
@@ -1225,7 +1202,7 @@ export function workflows_view(signal, _sec, { toggle_nav } = {}) {
     }
     if (kind === 'workflow.assistant.message' && payload?.room_id === active_room?.id) {
       if (!active_room.messages.some(m => m.id === payload.id)) active_room.messages.push(payload);
-      render_assistant();
+      render_assistant(true);
     }
     if (kind === 'workflow.assistant.room' && (!payload?.cwd || _same_dir(payload.cwd, active_cwd))) {
       if (payload.deleted) rooms = rooms.filter(r => r.id !== payload.id);
@@ -1233,8 +1210,22 @@ export function workflows_view(signal, _sec, { toggle_nav } = {}) {
         const idx = rooms.findIndex(r => r.id === payload.id);
         if (idx >= 0) rooms[idx] = { ...rooms[idx], ...payload };
         else rooms.unshift(payload);
+        if (active_room?.id === payload.id) {
+          active_room = { ...active_room, ...payload };
+          if (Array.isArray(payload.messages)) render_assistant(false);
+          else asst_composer.sync_sessions();
+        }
       }
       render_sessions();
+    }
+    if (kind === 'sessions') {
+      asst_composer.sync_sessions();
+    }
+    if (kind === 'tasks' || kind === 'task.live' || kind === 'snapshot') {
+      render_assistant(false);
+    }
+    if (kind === 'settings') {
+      asst_composer.sync_models();
     }
   }, { signal });
 

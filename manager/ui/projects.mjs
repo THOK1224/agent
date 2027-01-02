@@ -4,10 +4,10 @@
  * @brief 「项目」多 Agent 群聊工作台（仿原生 Harness 双栏 + 可拖拽折叠 + 最大化 + Markdown）
  *******************************************************************************
  */
-import { State, HARNESSES, PRESETS, api, run, el, icon, note, button, flex, split, stack, small,
-  heading, field, input, pick, toggle, badge, brand, show_modal, workspace_picker,
-  model_effort_picker, ensure_models, drawer, refresh } from './common.mjs';
-import { render_markdown } from './markdown.mjs';
+import { State, api, run, el, icon, note, button, flex, stack, small,
+  field, input, show_modal, workspace_picker, ensure_models, drawer } from './common.mjs';
+import { render_chat_messages } from './chat_stream.mjs';
+import { create_chat_composer } from './chat_composer.mjs';
 
 const DONE = ['done', 'failed', 'cancelled'];
 const LAYOUT_KEY = 'hub-layout';
@@ -72,67 +72,7 @@ function _rename_modal(room, on_done) {
 
 /* ============================================================================
  *
- * 【第 1 层】消息渲染与任务活动区
- *
- * ==========================================================================*/
-
-function _render_msg(msg, open_task) {
-  if (msg.role === 'user') {
-    const tag = msg.target ? el('span', 'chat-target-tag', '@', HARNESSES[msg.target] || msg.target) : null;
-    return el('div', 'chat-msg user',
-      el('div', 'chat-user-bubble',
-        el('div', 'chat-user-meta', tag, small(_rel_time(msg.created_at))),
-        el('div', 'chat-user-text', msg.content)));
-  }
-
-  if (msg.role === 'handoff') {
-    const item = el('div', 'chat-handoff',
-      icon('cluster'),
-      el('span', '', `${HARNESSES[msg.from_harness] || msg.from_harness} 调用了 ${HARNESSES[msg.target] || msg.target}`),
-      small((msg.content || '').slice(0, 72)),
-      msg.task_id && button('详情', () => open_task(msg.task_id), 'ghost'));
-    return item;
-  }
-
-  const h = msg.harness || 'codex';
-  const tags = [
-    msg.model,
-    msg.effort,
-    msg.fast_mode ? 'Fast' : null,
-    msg.duration_ms != null ? Math.max(1, Math.round(msg.duration_ms / 1000)) + 's' : null,
-    msg.status === 'failed' ? '失败' : null,
-  ].filter(Boolean).join(' · ');
-
-  const head = el('div', 'chat-asst-head',
-    el('strong', '', HARNESSES[h] || h),
-    tags && el('span', 'chat-meta-pill', tags),
-    small(_rel_time(msg.created_at)),
-    msg.task_id && button('任务详情', () => open_task(msg.task_id), 'chat-link-btn'));
-
-  const body = msg.status === 'failed'
-    ? el('pre', 'danger', msg.error || msg.content || '执行失败')
-    : render_markdown(msg.content || '(无文本回复)');
-
-  return el('div', 'chat-msg assistant',
-    el('span', 'avatar chat-avatar ' + h, icon(h)),
-    el('div', 'chat-asst-col', head, body));
-}
-
-function _render_running(task, open_task) {
-  const h = task.to_harness;
-  const info = [task.model, task.effort, task.fast_mode ? 'Fast' : null].filter(Boolean).join(' · ');
-  const stop_btn = button('停止', () => api('tasks/' + encodeURIComponent(task.id) + '/stop', 'POST', {}), 'ghost danger');
-  const detail_btn = button('活动', () => open_task(task.id), 'chat-link-btn');
-  return el('div', 'chat-msg assistant pending',
-    el('span', 'avatar chat-avatar ' + h, icon(h)),
-    el('div', 'chat-asst-col',
-      el('div', 'chat-asst-head', el('strong', '', HARNESSES[h] || h), info && el('span', 'chat-meta-pill', info), badge(task.status), detail_btn, stop_btn),
-      el('div', 'chat-thinking', el('span', 'dot-pulse'), task.status === 'waiting_approval' ? '等待审批确认…' : '正在处理…')));
-}
-
-/* ============================================================================
- *
- * 【第 2 层】「项目」主视图与拖拽布局区
+ * 【第 1 层】「项目」主视图与拖拽布局区
  *
  * ==========================================================================*/
 
@@ -149,6 +89,7 @@ export async function projects_view(signal, room_param, { open_task, toggle_nav,
   const collapsed_projects = new Set();
   let current_room = null;
   let room_messages = [];
+  let optimistic_tasks = [];
   let saved_layout = _load_layout();
   let tree_open = saved_layout.tree_open !== false;
   let pre_max_tree = tree_open;
@@ -332,110 +273,67 @@ export async function projects_view(signal, room_param, { open_task, toggle_nav,
 
   const stream = el('div', 'chat-stream');
 
-  // 底部仿图七圆角输入盒
-  const target_sel = pick(HARNESSES, 'codex', '目标运行时');
-  target_sel.className = 'ctl-select strong';
-  const session_sel = el('select', { className: 'ctl-select' });
-  session_sel.setAttribute('aria-label', '目标底层会话');
-  const ctx_sel = pick({ smart: '智能增量', recent: '近期全部', none: '不携带' }, 'smart', '上下文模式');
-  ctx_sel.className = 'ctl-select';
-  const preset_sel = pick(PRESETS, State.settings.permissions?.default || 'default', '权限档位');
-  preset_sel.className = 'ctl-select';
-  const fast_tog = toggle('Fast', State.settings.defaults?.codex?.fast_mode);
-  const edits_tog = toggle('允许写入', false);
-  const me = model_effort_picker(() => target_sel.value, '', '', { compact: true });
-  const input_box = el('textarea', {
-    className: 'chat-input',
-    rows: 2,
-    placeholder: '输入指令，@codex / @antigravity / @dsh 可快速切换对象（Enter 发送，Shift+Enter 换行）',
-  });
-  const send_btn = el('button', { type: 'button', className: 'chat-send', title: '发送' }, icon('send'));
-
-  async function sync_session_options() {
-    const h = target_sel.value;
-    session_sel.replaceChildren(new Option('新建独立会话', ''));
-    if (!current_room) return;
-    const bound = current_room.harness_sessions?.[h];
-    const rows = new Map();
-    for (const s of State.sessions.filter(x => x.harness === h && _same_dir(x.cwd, current_room.cwd))) {
-      rows.set(s.external_id, s.title || s.external_id);
-    }
-    if (bound && !rows.has(bound)) rows.set(bound, '本群已绑定 · ' + bound.slice(0, 12));
-    for (const [id, title] of rows) {
-      session_sel.append(new Option(String(title).slice(0, 32), id));
-    }
-    session_sel.value = bound && rows.has(bound) ? bound : '';
-    fast_tog.hidden = h !== 'codex';
-  }
-
-  target_sel.onchange = () => {
-    me.sync('', '');
-    sync_session_options();
-  };
-
-  input_box.addEventListener('input', () => {
-    const m = /^@(codex|antigravity|dsh|反重力)\s+/i.exec(input_box.value);
-    if (m) {
-      const mapped = m[1] === '反重力' ? 'antigravity' : m[1].toLowerCase();
-      if (target_sel.value !== mapped) {
-        target_sel.value = mapped;
-        me.sync('', '');
-        sync_session_options();
+  // 与工作流助手完全统一的圆角输入盒
+  const composer = create_chat_composer({
+    get_room: () => current_room,
+    api_prefix: 'rooms',
+    default_target: 'codex',
+    on_ensure_room: async () => {
+      if (!current_room) {
+        const proj = State.projects?.[0];
+        if (!proj) {
+          await new Promise(resolve => _project_modal(async p => { await new_room(p); resolve(); }));
+        } else {
+          await new_room(proj);
+        }
       }
-      input_box.value = input_box.value.slice(m[0].length);
-    }
+      return current_room;
+    },
+    on_send: async payload => {
+      if (!current_room) {
+        const proj = State.projects?.[0];
+        if (!proj) { _project_modal(async p => { await new_room(p); }); return; }
+        await new_room(proj);
+      }
+      const opt_id = 'opt-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+      const opt_task = {
+        id: opt_id,
+        _optimistic: true,
+        room_id: current_room.id,
+        to_harness: payload.target,
+        model: payload.model,
+        effort: payload.effort,
+        fast_mode: payload.fast_mode,
+        status: 'queued',
+        steps: 0,
+        created_at: new Date().toISOString(),
+      };
+      optimistic_tasks.push(opt_task);
+      draw_chat(true);
+      try {
+        const res = await api('rooms/' + encodeURIComponent(current_room.id) + '/messages', 'POST', payload);
+        optimistic_tasks = optimistic_tasks.filter(t => t.id !== opt_id);
+        if (res?.room) {
+          current_room = res.room;
+          room_messages = res.room.messages || [];
+          const idx = State.rooms.findIndex(r => r.id === current_room.id);
+          if (idx >= 0) State.rooms[idx] = current_room;
+        }
+        if (res?.task && !State.tasks.some(t => t.id === res.task.id)) State.tasks.unshift(res.task);
+        update_header();
+        draw_tree();
+        composer.sync_sessions();
+        draw_chat(true);
+      } catch (err) {
+        optimistic_tasks = optimistic_tasks.filter(t => t.id !== opt_id);
+        draw_chat(false);
+        throw err;
+      }
+    },
   });
+  signal.addEventListener('abort', () => composer.destroy());
 
-  async function send_message() {
-    const text = input_box.value.trim();
-    if (!text) return;
-    if (!current_room) {
-      const proj = State.projects?.[0];
-      if (!proj) return _project_modal(async p => { await new_room(p); });
-      await new_room(proj);
-    }
-    input_box.value = '';
-    const payload = {
-      target: target_sel.value,
-      prompt: text,
-      external_session_id: session_sel.value || undefined,
-      model: me.model(),
-      effort: me.effort(),
-      fast_mode: target_sel.value === 'codex' ? fast_tog.firstChild.checked : undefined,
-      allow_edits: edits_tog.firstChild.checked,
-      permission_preset: preset_sel.value,
-      context_mode: ctx_sel.value,
-    };
-    const res = await api('rooms/' + encodeURIComponent(current_room.id) + '/messages', 'POST', payload);
-    if (res?.room) {
-      current_room = res.room;
-      room_messages = res.room.messages || [];
-      const idx = State.rooms.findIndex(r => r.id === current_room.id);
-      if (idx >= 0) State.rooms[idx] = current_room;
-    }
-    if (res?.task && !State.tasks.some(t => t.id === res.task.id)) State.tasks.unshift(res.task);
-    update_header();
-    draw_tree();
-    draw_chat(true);
-  }
-
-  send_btn.onclick = () => run(send_message, send_btn);
-  input_box.addEventListener('keydown', ev => {
-    if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) {
-      ev.preventDefault();
-      run(send_message, send_btn);
-    }
-  });
-
-  const composer = el('div', 'chat-composer',
-    el('div', 'chat-ctl-top',
-      flex(target_sel, session_sel, ctx_sel)),
-    input_box,
-    el('div', 'chat-ctl-bot',
-      flex(me.model_node, me.effort_node, fast_tog, preset_sel, edits_tog),
-      send_btn));
-
-  chat_pane.append(chat_head, stream, el('div', 'chat-composer-wrap', composer));
+  chat_pane.append(chat_head, stream, el('div', 'chat-composer-wrap', composer.element));
   shell.append(side, tree_resizer, chat_pane);
   view_root.replaceChildren(shell);
   apply_tree_state();
@@ -463,16 +361,32 @@ export async function projects_view(signal, room_param, { open_task, toggle_nav,
       return;
     }
     const near_bottom = stream.scrollHeight - stream.scrollTop - stream.clientHeight < 120;
-    const nodes = room_messages.map(m => _render_msg(m, open_task));
     const pending = State.tasks.filter(t => t.room_id === current_room.id && !DONE.includes(t.status));
-    for (const t of pending) nodes.push(_render_running(t, open_task));
-    if (!nodes.length) {
+    const count = render_chat_messages(stream, {
+      room_id: current_room.id,
+      api_prefix: 'rooms',
+      messages: room_messages,
+      pending_tasks: pending,
+      optimistic_tasks,
+      on_open_task: open_task,
+      on_undo: res => {
+        if (res?.room) {
+          current_room = res.room;
+          room_messages = res.room.messages || [];
+          const idx = State.rooms.findIndex(r => r.id === current_room.id);
+          if (idx >= 0) State.rooms[idx] = current_room;
+        }
+        composer.set_draft(res?.restored_prompt || '', res?.restored_attachments || []);
+        composer.sync_sessions({ reset_selection: true });
+        draw_tree();
+        draw_chat(true);
+      },
+    });
+    if (!count) {
       stream.replaceChildren(el('div', 'chat-welcome',
         el('span', 'welcome-logo', icon('hub')),
         el('h2', '', current_room.title || '新会话'),
         small('选择下方的目标 Harness、底层会话、模型与思考深度即可开始协作。')));
-    } else {
-      stream.replaceChildren(...nodes);
     }
     if (scroll_bottom || near_bottom) stream.scrollTop = stream.scrollHeight;
   }
@@ -482,11 +396,12 @@ export async function projects_view(signal, room_param, { open_task, toggle_nav,
     if (signal.aborted) return;
     current_room = data;
     room_messages = data.messages || [];
+    optimistic_tasks = [];
     State.active_room = id;
     State.cwd = data.cwd;
     history.replaceState(null, '', '#projects/' + id);
     update_header();
-    await sync_session_options();
+    composer.sync_sessions({ reset_selection: true });
     draw_tree();
     draw_chat(true);
   }
@@ -501,7 +416,7 @@ export async function projects_view(signal, room_param, { open_task, toggle_nav,
   if (initial_id && rms.some(r => r.id === initial_id)) await open_room(initial_id);
   else {
     update_header();
-    await sync_session_options();
+    composer.sync_sessions({ reset_selection: true });
     draw_chat();
   }
 
@@ -522,18 +437,23 @@ export async function projects_view(signal, room_param, { open_task, toggle_nav,
         else State.rooms.unshift(r);
         if (current_room?.id === r.id) {
           current_room = { ...current_room, ...r };
+          if (Array.isArray(r.messages)) room_messages = r.messages;
           update_header();
-          sync_session_options();
+          composer.sync_sessions();
         }
       }
       draw_tree();
       return;
     }
-    if (detail.kind === 'tasks' || detail.kind === 'snapshot') {
+    if (detail.kind === 'sessions') {
+      composer.sync_sessions();
+      return;
+    }
+    if (detail.kind === 'tasks' || detail.kind === 'task.live' || detail.kind === 'snapshot') {
       draw_chat(false);
     }
     if (detail.kind === 'settings') {
-      me.sync();
+      composer.sync_models();
       run(async () => { State.projects = await api('projects'); draw_tree(); });
     }
   }, { signal });

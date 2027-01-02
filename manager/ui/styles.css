@@ -225,10 +225,24 @@ body.is-projects #view { max-width: none; margin: 0; height: 100dvh; gap: 0 }
 .welcome-logo svg { width: 28px; height: 28px }
 .chat-msg { display: flex; gap: 12px; align-items: flex-start }
 .chat-msg.user { justify-content: flex-end }
-.chat-user-bubble { max-width: 78%; background: #F4F4F5; border: 1px solid #E5E7EB; border-radius: 16px 16px 4px 16px; padding: 11px 16px }
+.chat-user-wrap { max-width: 82%; display: flex; flex-direction: column; align-items: flex-end; gap: 4px }
+.chat-user-bubble { max-width: 100%; background: #F4F4F5; border: 1px solid #E5E7EB; border-radius: 16px 16px 4px 16px; padding: 11px 16px }
 .chat-user-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 4px }
+.chat-user-actions { display: flex; align-items: center; gap: 6px; opacity: .72; transition: opacity .14s; padding-inline: 2px }
+.chat-user-wrap:hover .chat-user-actions, .chat-user-actions:focus-within { opacity: 1 }
+.chat-act-btn { border: 0; background: transparent; color: var(--muted); padding: 3px; min-width: 24px; min-height: 24px; border-radius: 6px }
+.chat-act-btn:hover { background: var(--hover); color: var(--ink) }
+.chat-act-btn svg { width: 14px; height: 14px }
 .chat-target-tag { font-size: 11px; font-weight: 600; color: var(--blue); background: #EFF6FF; padding: 1px 7px; border-radius: 99px }
 .chat-user-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.6 }
+.chat-att-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px }
+.chat-att-thumb-btn { border: 1px solid var(--line); border-radius: 8px; padding: 0; background: #FFFFFF; overflow: hidden; cursor: zoom-in; min-width: 0; min-height: 0 }
+.chat-att-thumb { width: 64px; height: 64px; object-fit: cover; display: block }
+.chat-att-chip { display: inline-flex; align-items: center; gap: 5px; background: #FFFFFF; border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; font-size: 12px; max-width: 240px }
+.chat-att-chip svg { width: 14px; height: 14px; color: var(--muted); flex: none }
+.chat-att-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.chat-lightbox { display: flex; flex-direction: column; align-items: center; gap: 10px }
+.chat-lightbox-img { max-width: 100%; max-height: 70vh; border-radius: 10px; border: 1px solid var(--line) }
 .chat-handoff { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #4B5563; background: #F9FAFB; border: 1px dashed var(--line); border-radius: 10px; padding: 8px 12px }
 .chat-handoff svg { width: 14px; height: 14px; color: var(--blue) }
 .chat-avatar { width: 32px; height: 32px; border-radius: 9px; margin-top: 2px }
@@ -236,22 +250,72 @@ body.is-projects #view { max-width: none; margin: 0; height: 100dvh; gap: 0 }
 .chat-asst-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px }
 .chat-asst-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px }
 .chat-meta-pill { font-size: 11px; color: var(--muted); background: var(--soft); border: 1px solid var(--line); border-radius: 99px; padding: 1px 8px }
+.chat-elapsed { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums }
+.chat-inline-btn { padding: 3px 9px; font-size: 12px; min-height: 26px; gap: 4px }
+.chat-inline-btn svg { width: 13px; height: 13px }
 .chat-link-btn { border: 0; background: transparent; color: var(--blue); font-size: 12px; padding: 2px 6px; font-weight: 500 }
-.chat-thinking { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; padding: 4px 0 }
-.dot-pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--blue); animation: hub-pulse 1.1s ease-in-out infinite }
+.chat-status-card { display: flex; flex-direction: column; gap: 6px; padding: 10px 13px; border: 1px solid #E5E7EB; border-radius: 12px; background: #F9FAFB }
+.chat-msg.pending.is-approval .chat-status-card { background: #FFFBEB; border-color: #FDE68A }
+.chat-thinking { display: flex; align-items: center; gap: 8px; color: #374151; font-size: 13px }
+.chat-stage-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.chat-live-preview { font-size: 12.5px; line-height: 1.55; color: #4B5563; background: #FFFFFF; border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; white-space: pre-wrap; max-height: 110px; overflow-y: auto; overflow-wrap: anywhere }
+.dot-pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--blue); animation: hub-pulse 1.1s ease-in-out infinite; flex: none }
+.dot-pulse.warn { background: #D97706 }
 @keyframes hub-pulse { 0%, 100% { opacity: .3; transform: scale(.85) } 50% { opacity: 1; transform: scale(1.1) } }
+.undo-desc { margin: 0; font-size: 14px; color: var(--ink); line-height: 1.6 }
+.undo-check { display: flex; align-items: center; gap: 8px; font-size: 13.5px; cursor: pointer; user-select: none }
+.undo-check input { width: auto; accent-color: var(--blue) }
+.undo-files summary { cursor: pointer; font-size: 12.5px; color: var(--blue); margin-bottom: 6px }
+.undo-files pre { max-height: 200px; overflow-y: auto; margin: 0; font-size: 12px }
 
 .chat-composer-wrap { padding: 12px clamp(16px, 4vw, 60px) 18px; border-top: 1px solid #F3F4F6; background: #FFFFFF; flex: none }
-.chat-composer { max-width: 880px; margin-inline: auto; border: 1px solid var(--line); border-radius: 16px; padding: 10px 12px 10px 14px; background: #FFFFFF; box-shadow: 0 2px 10px rgb(17 24 39 / 4%); display: flex; flex-direction: column; gap: 8px }
+.chat-composer { max-width: 880px; margin-inline: auto; border: 1px solid var(--line); border-radius: 16px; padding: 10px 12px 10px 14px; background: #FFFFFF; box-shadow: 0 2px 10px rgb(17 24 39 / 4%); display: flex; flex-direction: column; gap: 8px; transition: border-color .14s, background-color .14s }
 .chat-composer:focus-within { border-color: #CBD5E1; box-shadow: 0 4px 16px rgb(17 24 39 / 7%) }
+.chat-composer.drag-over { border-color: var(--blue); border-style: dashed; background: #EFF6FF }
+.composer-att-bar { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid #F3F4F6 }
+.composer-att-item { position: relative; display: inline-flex; align-items: center; gap: 6px; background: #F8FAFC; border: 1px solid var(--line); border-radius: 10px; padding: 5px 26px 5px 9px; font-size: 12px; max-width: 220px }
+.composer-att-item svg { width: 14px; height: 14px; color: var(--muted); flex: none }
+.composer-att-item.is-img { padding: 0; width: 58px; height: 58px; overflow: visible; border-radius: 10px }
+.composer-att-item.is-img img { width: 100%; height: 100%; object-fit: cover; border-radius: 9px; display: block }
+.composer-att-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.composer-att-rm { position: absolute; right: 3px; top: 3px; width: 18px; height: 18px; min-width: 18px; min-height: 18px; padding: 0; border-radius: 50%; border: 1px solid var(--line); background: #FFFFFF; color: #374151 }
+.composer-att-item.is-img .composer-att-rm { right: -6px; top: -6px; box-shadow: 0 2px 6px rgb(0 0 0 / 12%) }
+.composer-att-rm svg { width: 11px; height: 11px }
 .chat-ctl-top, .chat-ctl-bot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
+.chat-ctl-top > .flex, .chat-ctl-bot > .flex { gap: 6px; flex-wrap: wrap; align-items: center }
 .ctl-select { font-size: 12px; padding: 4px 22px 4px 8px; border-radius: 7px; border: 1px solid var(--line); background: #FAFAFB; line-height: 18px; max-width: 210px }
 .ctl-select.strong { font-weight: 600; color: var(--ink) }
-.chat-input { border: 0; outline: none; padding: 4px 2px; resize: none; min-height: 46px; max-height: 180px; font-size: 14px; line-height: 1.6; background: transparent }
+.chat-input { border: 0; outline: none; padding: 4px 2px; resize: none; min-height: 44px; max-height: 220px; overflow-y: auto; font-size: 14px; line-height: 1.6; background: transparent; width: 100% }
 .chat-input:focus-visible { outline: none }
 .chat-send { width: 34px; height: 34px; border-radius: 50%; background: var(--ink); color: #FFFFFF; border: 0; padding: 0; flex: none }
 .chat-send:hover { background: #293346 }
 .chat-send svg { width: 17px; height: 17px }
+
+/* 自定义可滚动挂载会话下拉与 + 附件菜单 */
+.sess-dd-wrap, .composer-plus-wrap { position: relative; display: inline-flex; align-items: center }
+.sess-dd-trigger { display: inline-flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px; min-width: 116px; max-width: 210px; cursor: pointer; color: var(--ink); font-weight: 500; text-align: left }
+.sess-dd-trigger svg { width: 13px; height: 13px; color: var(--muted); flex: none }
+.sess-dd-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0 }
+.sess-dd-menu { position: absolute; left: 0; bottom: calc(100% + 6px); min-width: 240px; max-width: min(340px, calc(100vw - 24px)); max-height: 260px; overflow-y: auto; overscroll-behavior: contain; background: #FFFFFF; border: 1px solid var(--line); border-radius: 12px; padding: 6px; box-shadow: 0 10px 28px rgb(17 24 39 / 12%); z-index: 60; display: flex; flex-direction: column; gap: 2px }
+.sess-dd-menu[hidden] { display: none }
+.sess-dd-new { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: transparent; padding: 7px 9px; border-radius: 8px; font-size: 13px; font-weight: 500; color: var(--ink); text-align: left; justify-content: flex-start }
+.sess-dd-new:hover, .sess-dd-new.active { background: #F1F5F9 }
+.sess-dd-new svg { width: 14px; height: 14px; color: var(--blue); flex: none }
+.sess-dd-row { display: flex; align-items: center; gap: 4px; border-radius: 8px; padding: 2px 4px 2px 2px }
+.sess-dd-row:hover, .sess-dd-row.active { background: #F1F5F9 }
+.sess-dd-item-btn { flex: 1; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; background: transparent; padding: 5px 6px; text-align: left; font-size: 12.5px; color: var(--ink); font-weight: 400 }
+.sess-dd-row.active .sess-dd-item-btn { font-weight: 600 }
+.sess-dd-item-btn:hover { background: transparent }
+.sess-dd-item-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0 }
+.sess-dd-item-time { font-size: 11px; color: var(--muted); flex: none }
+.sess-dd-ops { display: flex; align-items: center; gap: 1px; flex: none }
+.sess-dd-ops button { min-width: 24px; min-height: 24px; padding: 3px }
+.sess-dd-ops svg { width: 13px; height: 13px }
+.sess-dd-empty { padding: 10px 8px; text-align: center }
+.composer-plus-btn { width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; border-radius: 50%; border: 1px solid var(--line); background: #FAFAFB; color: var(--ink) }
+.composer-plus-btn:hover { background: var(--hover) }
+.composer-plus-btn svg { width: 15px; height: 15px }
+.attach-menu { min-width: 220px }
 
 /* Markdown 正文 */
 .md { font-size: 14px; line-height: 1.7; color: var(--ink); overflow-wrap: anywhere }
@@ -340,11 +404,7 @@ body.is-workflows #view { max-width: none; margin: 0; height: 100dvh; gap: 0 }
 .wf-asst-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 .wf-asst-stream { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 14px }
 .wf-asst-empty { margin: auto; text-align: center; padding: 24px 12px }
-.wf-asst-composer-wrap { padding: 10px 12px 12px; border-top: 1px solid #F3F4F6; background: #FFFFFF; flex: none }
-.wf-composer { padding: 10px 12px; border-radius: 14px }
-.wf-composer .chat-ctl-top, .wf-composer .chat-ctl-bot { gap: 6px }
-.wf-composer .chat-ctl-top > .flex, .wf-composer .chat-ctl-bot > .flex { gap: 6px; flex-wrap: wrap }
-.wf-composer .ctl-select { font-size: 12px; padding: 3px 20px 3px 7px; max-width: 170px }
+.wf-asst-composer-wrap { padding: 12px; border-top: 1px solid #F3F4F6; background: #FFFFFF; flex: none }
 .wf-sess-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 3px }
 .wf-sess-row { display: flex; align-items: center; gap: 4px; padding: 4px 6px; border-radius: 8px }
 .wf-sess-row:hover, .wf-sess-row.active { background: #ECEEF2 }

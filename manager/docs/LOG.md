@@ -73,3 +73,22 @@
 - 修复 Antigravity `gitFolder.folderUri` 项目未匹配 bug（`runners/antigravity.mjs`、`runners/rpc.mjs`、`rooms.mjs`），Windows 路径比较统一大小写不敏感。
 - 统一 `ui/workflows.mjs` 助手输入框与 `ui/projects.mjs` 双排圆角输入盒（支持 `@` 快捷切换、底层会话选择、上下文模式、模型/深度/Fast/权限/允许写入，且只创建一次不丢失草稿）。
 - 新增「用量管理」功能（`hub/usage.mjs`、`daemon.mjs`、`ui/usage.mjs`、`index.html`、`app.js`、`styles.css`）：纯本地只读独立展示 Codex（5h/周额度 + 流式增量解析 2GB `sessions` 分窗口 Token）、Antigravity（模型池剩余额度 + 分日 Token）、DSH（钱包余额 + 账本分窗口 Token）。
+
+## 2027-01-02 统一消息流与多模态输入盒、实时状态卡片、撤销快照、会话管理与 Edge 独立窗口
+
+- **实时状态与统一消息流**（`manager/ui/chat_stream.mjs`、`app.js`、`projects.mjs`、`workflows.mjs`、`runners/antigravity.mjs`、`hub/workflows.mjs`）：
+  - 抽取项目区与工作流助手共用的 `chat_stream.mjs`，点击发送即刻展示状态卡片（阶段、步数、每秒计时器、流式预览、停止与前往审批按钮）；
+  - `app.js` 缓存三家实时活动事件（`State.task_live`，120ms 节流广播 `task.live`），`antigravity.mjs` 轮询期间补充 `antigravity/progress` 上报；
+  - 修复 `hub/workflows.mjs` 中 `send_workspace_assistant_message` 忽略输入框选中 `external_session_id` 的问题。
+- **撤销到此处与 Git 非破坏性快照**（`hub/rooms.mjs`、`hub/engine.mjs`、`hub/daemon.mjs`、`ui/chat_stream.mjs`）：
+  - 发送用户消息前使用临时 `GIT_INDEX_FILE` 抓取快照（包含未跟踪文件、不污染真实暂存区、忽略 `.gitignore`），并在 `_git` 静默 stderr；
+  - 新增 `undo-preview` / `undo` 接口（撤销前停止该房间运行中任务），前端用户气泡下提供「复制」「撤销到此处」及「确认撤销」弹窗（含变动文件清单与「还原文件更改」勾选框）。
+- **挂载会话可读命名、滚动下拉、重命名与删除**（`hub/engine.mjs`、`hub/daemon.mjs`、`hub/rooms.mjs`、`runners/{codex,antigravity,dsh}.mjs`、`ui/chat_composer.mjs`）：
+  - 新增 `derive_session_title()` 默认可读标题并在 `GET /api/sessions` 自动回填历史空标题；
+  - 新增 `PUT /api/sessions/:id` 与 `DELETE /api/sessions/:id`（默认 `delete_native: true`，联动 Codex `thread/archive`、Antigravity `DeleteConversation`、DSH `cleanup_dsh_session` 并解绑房间）；
+  - 替换为可滚轮滚动的自定义浮层（`position: fixed` 防窄栏裁剪），右侧带铅笔重命名和垃圾桶删除按钮，删除弹窗默认勾选「同时删除原生 Harness 会话」。
+- **统一自适应多模态输入盒与独立窗口模式**（`ui/chat_composer.mjs`、`ui/styles.css`、`ui/index.html`、`hub/daemon.mjs`、`hub/mcp_server.mjs`）：
+  - 项目区与工作流助手完全共用 `chat_composer.mjs`（移除 `.wf-composer` 差异样式），支持自适应高度（上限 220px）、`Ctrl+V` 粘贴图片、拖拽文件上传到 `artifacts/`、`+` 原生文件框（保留原始路径），并将图片同步传给 Codex `localImage` 与 DSH 图片块；
+  - `daemon.mjs` 请求体上限升至 24MB、CSP 增加 `img-src 'self' data: blob:` 并新增 `GET /api/attachments/...` 与 `POST /api/fs/pick-files`；
+  - `open_ui()` 在 Windows 下优先以 `msedge.exe --app=<url>` 独立应用窗口模式打开，`index.html` 补齐站点图标。
+- **验证**：`test/rooms.test.mjs` 与 `test/daemon_mcp.test.mjs` 新增快照撤销、附件预览、会话回填/重命名/删除与助手透传测试；修复测试仓库 `core.autocrlf=false` 后全量 36/36 通过；重启本地服务并在浏览器（1440×900）实测 `#projects` 与 `#workflows` 全部交互与窄栏浮层复测通过（0 控制台错误，0 HTTP 4xx/5xx）。
